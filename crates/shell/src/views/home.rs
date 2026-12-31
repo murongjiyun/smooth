@@ -524,19 +524,64 @@ pub fn body(ui: &mut Ui) {
             }
         }
         Tab::Lyrics => {
-            let now = st.line();
-            let seek = st.track.as_ref().is_some_and(|t| t.can_seek);
-            for (i, l) in st.lyrics.iter().flat_map(|l| l.iter()).enumerate() {
+            let now_idx = st.line();
+            let track = st.music();
+            let seek = track.is_some_and(|t| t.can_seek);
+            let effect = st.cfg.pill.lyrics_effect;
+            let animate = st.moves() && !st.saving() && c.edge.is_none() && effect != smooth_core::config::LyricEffect::Plain;
+            let accent = music_color(st);
+            let lines = st.lyrics.as_deref().unwrap_or(&[]);
+            for (i, l) in lines.iter().enumerate() {
                 let r = a.cut_top(h);
                 let words = if l.text.is_empty() { "♪" } else { &l.text };
-                if i == now.unwrap_or(0) {
+                if i == now_idx.unwrap_or(0) {
                     ui.out.centre = Some(r);
                 }
                 if seek {
                     ui.spot(r.inset(0.0, 1.0), words, 10.0, Act::Seek(l.at));
                 }
-                let (size, weight, color) = if now == Some(i) { (14.5, 600, c.text) } else { (13.5, 400, c.dim) };
-                ui.text(words, r.inset(12.0, 0.0), size, weight, color);
+                let active = now_idx == Some(i);
+                let inner = r.inset(12.0, 0.0);
+                if active && animate && !l.text.is_empty() {
+                    if let Some(t) = track {
+                        let next_at = lines.get(i + 1).map(|n| n.at);
+                        let keys = l.progress_keyframes(next_at, t.duration);
+                        let style = Ui::style(15.0, 700, c.text, Align::Left);
+                        let rows = ui.p.text_rows(words, inner, style);
+                        if !rows.is_empty() && !keys.is_empty() {
+                            let (base_col, hl_col, glow, underline) = match effect {
+                                smooth_core::config::LyricEffect::Karaoke => (c.text.alpha(0.45), accent.mix(c.text, 0.14), None, None),
+                                smooth_core::config::LyricEffect::Glow => (c.text.alpha(0.36), c.text.mix(accent, 0.45), Some(accent.alpha(0.32)), None),
+                                smooth_core::config::LyricEffect::Underline => (c.text, c.text, None, Some(accent)),
+                                smooth_core::config::LyricEffect::Plain => (c.text, c.text, None, None),
+                            };
+                            if underline.is_some() {
+                                for row in &rows {
+                                    ui.p.fill(rect(row.x, row.bottom() - 2.0, row.w, 2.0), 1.0, c.text.alpha(0.16));
+                                }
+                            }
+                            ui.p.text(words, inner, smooth_compose::TextStyle { color: base_col, ..style });
+                            let lyric = Lyric { r: inner, text: words.to_string(), style: smooth_compose::TextStyle { color: hl_col, ..style }, glow, underline, rows, keys };
+                            let now = t.now();
+                            for (row, rkeys) in lyric.row_keyframes() {
+                                let w = row.w * smooth_core::lyrics::eval_keyframes(&rkeys, now);
+                                if w > 0.0 {
+                                    ui.p.clip(rect(row.x, row.y, w, row.h));
+                                    if let Some(ucol) = lyric.underline {
+                                        ui.p.fill(rect(row.x, row.bottom() - 2.0, row.w, 2.2), 1.1, ucol);
+                                    } else {
+                                        ui.p.text(words, inner, lyric.style);
+                                    }
+                                    ui.p.unclip();
+                                }
+                            }
+                            ui.out.lyric = Some(lyric);
+                            continue;
+                        }
+                    }
+                }
+                let (size, weight, color) = if active { (15.0, 700, c.text) } else { (13.5, 400, c.dim) };
+                ui.text(words, inner, size, weight, color);
             }
         }
         Tab::Notes => {
@@ -818,6 +863,7 @@ mod tests {
             app: String::new(),
             title: "Song".into(),
             artist: String::new(),
+            album: String::new(),
             cover: None,
             playing: false,
             position: 0.0,

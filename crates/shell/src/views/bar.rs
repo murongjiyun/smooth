@@ -1203,17 +1203,58 @@ pub fn singing(st: &State) -> bool {
     st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
 }
 fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
-    let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
+    let idx = st.line();
+    let cur = idx.and_then(|i| st.lyrics.as_ref()?.get(i)).filter(|l| !l.text.is_empty());
     let song = [t.title.as_str(), t.artist.as_str()];
-    let (line, below) = match line {
-        Some(l) => (l, song.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" – ")),
+    let (line, below) = match cur {
+        Some(l) => (l.text.as_str(), song.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" – ")),
         None => (song[0], song[1].to_string()),
     };
     // A long line is written smaller before it is cut short.
     let size = [13.5, 12.5, 11.5].into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(11.5);
-    let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, 5.0, r.w, 20.0) };
-    ui.out.verse = Some((high, line.into(), Ui::style(size, 600, ui.c.text, Align::Center)));
-    ui.center(&below, rect(r.x, 24.0, r.w, 15.0), 11.0, 400, ui.c.dim);
+    let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, 4.0, r.w, 21.0) };
+    let effect = st.cfg.pill.lyrics_effect;
+    let animate = cur.is_some() && st.moves() && !st.saving() && ui.c.edge.is_none() && effect != smooth_core::config::LyricEffect::Plain;
+    let next_at = idx.and_then(|i| st.lyrics.as_ref()?.get(i + 1).map(|n| n.at));
+    let keys = cur.map(|l| l.progress_keyframes(next_at, t.duration)).unwrap_or_default();
+    let text_w = ui.p.measure(line, size, 600).min(high.w);
+    let span_left = ((high.w - text_w) * 0.5).max(0.0);
+    let accent = music_color(st);
+    let (base_color, highlight) = if animate && !keys.is_empty() {
+        let rtl = smooth_compose::reading::starts_rtl(line);
+        match effect {
+            smooth_core::config::LyricEffect::Karaoke => {
+                let vivid = accent.mix(ui.c.text, 0.14);
+                (
+                    ui.c.text.alpha(0.45),
+                    Some(smooth_compose::parts::VerseHighlight { style: Ui::style(size, 600, vivid, Align::Center), glow: None, underline: None, span_left, span_width: text_w, rtl }),
+                )
+            }
+            smooth_core::config::LyricEffect::Glow => {
+                let bright = ui.c.text.mix(accent, 0.45);
+                (
+                    ui.c.text.alpha(0.36),
+                    Some(smooth_compose::parts::VerseHighlight {
+                        style: Ui::style(size, 600, bright, Align::Center),
+                        glow: Some(accent.alpha(0.32)),
+                        underline: None,
+                        span_left,
+                        span_width: text_w,
+                        rtl,
+                    }),
+                )
+            }
+            smooth_core::config::LyricEffect::Underline => (
+                ui.c.text,
+                Some(smooth_compose::parts::VerseHighlight { style: Ui::style(size, 600, ui.c.text, Align::Center), glow: None, underline: Some(accent), span_left, span_width: text_w, rtl }),
+            ),
+            smooth_core::config::LyricEffect::Plain => (ui.c.text, None),
+        }
+    } else {
+        (ui.c.text, None)
+    };
+    ui.out.verse = Some(VerseSpec { r: high, text: line.into(), style: Ui::style(size, 600, base_color, Align::Center), highlight, keys });
+    ui.center(&below, rect(r.x, 25.0, r.w, 14.0), 11.0, 400, ui.c.dim);
 }
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
     let now = st.pill(ctx.monitor);

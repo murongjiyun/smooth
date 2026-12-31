@@ -1,12 +1,12 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Act, Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, Ctx, Drawn, Lyric, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wave};
+use smooth_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee, Reveal, Verse, Wave};
 use smooth_compose::play;
-use smooth_compose::reading::reads_rtl;
+use smooth_compose::reading::{reads_rtl, starts_rtl};
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
 use smooth_core::config::Edge;
@@ -108,6 +108,7 @@ struct Body {
     scroll: f32,
     /// What was brought into the middle last.
     centre: Option<Rect>,
+    lyric: Option<SungLine>,
     /// A finger has pushed it: when, from where, how fast, and how it comes to rest.
     pushed: Option<(Instant, f32, f32, Spring)>,
     /// Whose list it is, if it is the list of a day.
@@ -115,6 +116,12 @@ struct Body {
     /// Read from right to left, so its mark is on the left.
     rtl: bool,
     out: Out,
+}
+
+struct SungLine {
+    lyric: Lyric,
+    rows: Vec<(Reveal, Vec<(f64, f32)>)>,
+    playback: Option<(Instant, f64, bool)>,
 }
 
 /// What shows where the pointer is: a light, or a frame in a contrast theme.
@@ -159,6 +166,7 @@ impl Body {
             total,
             scroll: 0.0,
             centre: None,
+            lyric: None,
             pushed: None,
             day,
             rtl: cx.st.rtl,
@@ -247,6 +255,67 @@ impl Body {
         Ok(())
     }
     /// Keep in the middle what belongs there. A list that has only just come begins with it.
+    fn highlight(&mut self, cx: &Cx) -> Result<()> {
+        let stale = self.lyric.as_ref().is_some_and(|s| s.rows.iter().any(|(row, _)| row.layer.stale()));
+        if stale || self.lyric.as_ref().map(|s| &s.lyric) != self.out.lyric.as_ref() {
+            let kids = self.scroller.Children()?;
+            if let Some(old) = self.lyric.take() {
+                for (reveal, _) in old.rows {
+                    kids.Remove(&reveal.layer.visual)?;
+                }
+            }
+            if let Some(lyric) = self.out.lyric.clone() {
+                let k = cx.scale;
+                let rtl = starts_rtl(&lyric.text);
+                let mut rows = Vec::new();
+                for (r, rkeys) in lyric.row_keyframes() {
+                    let at = px(r, k);
+                    if at.w <= 0.0 || at.h <= 0.0 {
+                        continue;
+                    }
+                    let layer = cx.gfx.layer()?;
+                    layer.paint(at.w / k, at.h / k, k, |p| {
+                        p.mirror(self.rtl);
+                        if let Some(bar_col) = lyric.underline {
+                            let h = at.h / k;
+                            p.fill(rect(0.0, (h - 2.2).max(0.0), at.w / k, 2.2), 1.1, bar_col);
+                        } else {
+                            let text = lyric.r.offset(-at.x / k, -at.y / k);
+                            let target = if self.rtl { text.mirror(p.area().w) } else { text };
+                            if let Some(glow_col) = lyric.glow {
+                                for (dx, dy) in [(-0.8, 0.0), (0.8, 0.0), (0.0, -0.6), (0.0, 0.6)] {
+                                    p.text(&lyric.text, target.offset(dx, dy), smooth_compose::TextStyle { color: glow_col, ..lyric.style });
+                                }
+                            }
+                            p.text(&lyric.text, target, lyric.style);
+                        }
+                    })?;
+                    layer.visual.SetOffset(Vector3 { X: at.x, Y: at.y, Z: 0.0 })?;
+                    if self.limit() > 0.0 {
+                        soft_edges(cx.gfx, &layer, &self.scroller.cast()?, at.y, self.area.h * k, self.total * k, 26.0 * k)?;
+                    }
+                    let reveal = Reveal::new(layer, rtl)?;
+                    rows.push((reveal, rkeys));
+                }
+                for (row, _) in &rows {
+                    kids.InsertBelow(&row.layer.visual, &self.hover.visual)?;
+                }
+                self.lyric = Some(SungLine { lyric, rows, playback: None });
+            }
+        }
+        if let (Some(sung), Some(track)) = (&mut self.lyric, cx.st.music()) {
+            let playback = (track.at, track.position, track.playing);
+            if sung.playback != Some(playback) {
+                let now = track.now();
+                for (row, rkeys) in &sung.rows {
+                    row.show_keyframes(rkeys, now, track.playing)?;
+                }
+                sung.playback = Some(playback);
+            }
+        }
+        Ok(())
+    }
+
     fn middle(&mut self, cx: &Cx, w: &What) -> Result<()> {
         let before = std::mem::replace(&mut self.centre, self.out.centre);
         let Some(r) = self.centre.filter(|_| before != self.centre) else { return Ok(()) };
@@ -469,7 +538,7 @@ pub struct Page {
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
-    verse: Option<(Rect, String, Verse)>,
+    verse: Option<(Rect, String, Option<(Instant, f64, bool)>, Verse)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
@@ -560,6 +629,7 @@ impl Page {
             }
         };
         b.paint(cx, w, true)?;
+        b.highlight(cx)?;
         b.middle(cx, w)?;
         Ok(Some(b))
     }
@@ -697,30 +767,43 @@ impl Page {
             }
         }
         match self.out.verse.clone() {
-            Some((r, t, s)) => {
-                let r = px(r, k);
+            Some(spec) => {
+                let r = px(spec.r, k);
                 if self.verse.as_ref().is_none_or(|v| v.0 != r) {
                     if let Some(v) = self.verse.take() {
-                        self.part_out(cx, v.2.visual.cast()?, soft)?;
+                        self.part_out(cx, v.3.visual.cast()?, soft)?;
                     }
                     let v = Verse::new(cx.gfx, r)?;
                     if soft {
                         fade(&v.visual, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                     }
                     kids.InsertAtTop(&v.visual)?;
-                    self.verse = Some((r, String::new(), v));
+                    self.verse = Some((r, String::new(), None, v));
                 }
-                // Another theme writes the same words anew.
-                let now = format!("{t}\n{:?}", s.color);
-                if let Some(v) = self.verse.as_mut().filter(|v| v.1 != now) {
-                    let (on, time) = cx.motion.verse();
-                    v.2.show(cx.gfx, k, &t, s, cx.st.rtl, on, time)?;
-                    v.1 = now;
+                // Another theme or lyric effect writes the same words anew.
+                let now_key = format!("{}\n{:?}\n{:?}", spec.text, spec.style.color, spec.highlight);
+                if let Some(v) = self.verse.as_mut() {
+                    let changed = v.1 != now_key;
+                    if changed {
+                        let (on, time) = cx.motion.verse();
+                        v.3.show(cx.gfx, k, &spec.text, spec.style, spec.highlight.as_ref(), cx.st.rtl, on, time)?;
+                        v.1 = now_key;
+                        v.2 = None;
+                    }
+                    if spec.highlight.is_some() && !spec.keys.is_empty() {
+                        if let Some(track) = cx.st.music() {
+                            let pb = (track.at, track.position, track.playing);
+                            if changed || v.2 != Some(pb) {
+                                v.3.sweep(&spec.keys, track.now(), track.playing)?;
+                                v.2 = Some(pb);
+                            }
+                        }
+                    }
                 }
             }
             None => {
                 if let Some(v) = self.verse.take() {
-                    self.part_out(cx, v.2.visual.cast()?, soft)?;
+                    self.part_out(cx, v.3.visual.cast()?, soft)?;
                 }
             }
         }

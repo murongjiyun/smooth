@@ -966,6 +966,7 @@ mod tests {
             app,
             title: "Song".into(),
             artist: String::new(),
+            album: String::new(),
             cover: None,
             playing: true,
             position: 0.0,

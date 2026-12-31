@@ -232,10 +232,13 @@ impl List<'_, '_, '_> {
     }
     /// A slider with the number it stands for.
     fn amount(&mut self, title: &str, label: &str, at: f32, slide: Slide) {
-        let Some(q) = self.row(title, "", 250.0) else { return };
-        self.ui.slider(rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0), at, None, title, slide);
+        self.amount_sub(title, "", label, at, slide);
+    }
+    fn amount_sub(&mut self, title: &str, sub: &str, label: &str, at: f32, slide: Slide) {
+        let Some(q) = self.row(title, sub, 236.0) else { return };
+        self.ui.slider(rect(q.right() - 196.0, q.cy() - 14.0, 140.0, 28.0), at, None, title, slide);
         let color = self.ui.c.text;
-        self.ui.right(label, rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+        self.ui.right(label, rect(q.right() - 48.0, q.y, 48.0, q.h), 12.5, 400, color);
     }
     fn button(&mut self, title: &str, sub: &str, label: &str, act: Act) {
         let w = self.ui.p.measure(label, 13.0, 600) + 32.0;
@@ -349,8 +352,17 @@ fn keys_of(p: Page) -> &'static [&'static str] {
         ],
         Page::Look => &[
             "look.theme",
+            "look.glass_scope",
             "look.glass",
+            "look.menu_glass",
             "look.tint",
+            "look.hg_frost",
+            "look.hg_tint",
+            "look.hg_refraction",
+            "look.hg_saturation",
+            "look.hg_surface",
+            "look.hg_flat_maximized",
+            "look.hg_freeze_behind",
             "look.shadows",
             "look.corners",
             "look.border",
@@ -563,10 +575,31 @@ fn stand_ins(l: &mut List) {
     }
 }
 
+fn glass_label(g: Glass) -> &'static str {
+    match g {
+        Glass::Mica | Glass::Wallpaper => tr("Mica"),
+        Glass::MicaAlt => tr("Mica Alt"),
+        Glass::Acrylic | Glass::Live => tr("Acrylic"),
+        Glass::Solid => tr("Solid"),
+        Glass::Hyper => tr("HyperGlass (GPU only)"),
+    }
+}
+
+fn menu_glass_label(m: MenuGlass) -> &'static str {
+    match m {
+        MenuGlass::Same => tr("Same as window"),
+        MenuGlass::Mica => tr("Mica"),
+        MenuGlass::MicaAlt => tr("Mica Alt"),
+        MenuGlass::Acrylic => tr("Acrylic"),
+        MenuGlass::Solid => tr("Solid"),
+        MenuGlass::Hyper => tr("HyperGlass (GPU only)"),
+    }
+}
+
 fn look(l: &mut List) {
     let st = l.ui.st;
     let cfg = &st.cfg;
-    l.section(tr("Glass"));
+    l.section(tr("Glass and transparency"));
     // What would change nothing is not there, and the reason is.
     let own = st.contrast.is_none();
     if !own {
@@ -574,20 +607,114 @@ fn look(l: &mut List) {
     } else {
         l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
         if st.look.transparency {
-            l.pick(
-                tr("Background"),
-                tr("Live blurs what is behind; wallpaper costs less"),
-                picks!(cfg.look.glass, look.glass; tr("Live") => Glass::Live, tr("Wallpaper") => Glass::Wallpaper, tr("Solid") => Glass::Solid),
-            );
-            if cfg.look.glass == Glass::Live && st.saving() {
-                l.note(tr("Power is being saved, so the glass is made from the wallpaper for now."));
+            let scope_items: Vec<(String, bool, Act)> = vec![
+                (
+                    tr("All glass").into(),
+                    cfg.look.glass_scope == GlassScope::All,
+                    Act::Set(Rc::new(|c: &mut Config| {
+                        c.look.glass_scope = GlassScope::All;
+                        c.look.glass = Glass::Hyper;
+                        c.look.menu_glass = MenuGlass::Same;
+                    })),
+                ),
+                (
+                    tr("Dock only").into(),
+                    cfg.look.glass_scope == GlassScope::DockOnly,
+                    Act::Set(Rc::new(|c: &mut Config| {
+                        c.look.glass_scope = GlassScope::DockOnly;
+                        c.look.glass = Glass::Mica;
+                        c.look.menu_glass = MenuGlass::Same;
+                    })),
+                ),
+                (
+                    tr("Glass off").into(),
+                    cfg.look.glass_scope == GlassScope::Off,
+                    Act::Set(Rc::new(|c: &mut Config| {
+                        c.look.glass_scope = GlassScope::Off;
+                        c.look.glass = Glass::Mica;
+                        c.look.menu_glass = MenuGlass::Same;
+                    })),
+                ),
+                (
+                    tr("Custom").into(),
+                    cfg.look.glass_scope == GlassScope::Custom,
+                    Act::Set(Rc::new(|c: &mut Config| {
+                        c.look.glass_scope = GlassScope::Custom;
+                    })),
+                ),
+            ];
+            l.choose(tr("Glass effect"), tr("Choose where glass is applied, or customize each below"), &scope_items);
+            l.note(tr("Screenshots, screen recordings and screen sharing cannot capture HyperGlass. Choose \"Glass off\" when needed."));
+
+            let win_labels = [tr("Mica"), tr("Mica Alt"), tr("Acrylic"), tr("Solid"), tr("HyperGlass (GPU only)")];
+            let widest_win = win_labels.iter().map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);
+            l.select(tr("Window background"), tr("Mica tints from wallpaper; HyperGlass bends and frosts what lies behind"), glass_label(cfg.look.effective_window_glass()), widest_win, Menu::Glass);
+
+            let menu_labels = [tr("Same as window"), tr("Mica"), tr("Mica Alt"), tr("Acrylic"), tr("Solid"), tr("HyperGlass (GPU only)")];
+            let widest_menu = menu_labels.iter().map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);
+            l.select(tr("Menu background"), tr("Background for context menus and dropdown lists"), menu_glass_label(cfg.look.menu_glass), widest_menu, Menu::MenuGlass);
+
+            if cfg.look.uses_gpu_glass() {
+                l.section(tr("HyperGlass settings"));
+                l.button(
+                    tr("HyperGlass settings"),
+                    tr("Adjust how the glass looks. Changes apply immediately."),
+                    tr("Reset to defaults"),
+                    Act::Set(Rc::new(|c: &mut Config| {
+                        c.look.hg_frost = 52.0;
+                        c.look.hg_tint = 50.0;
+                        c.look.hg_refraction = 67.0;
+                        c.look.hg_saturation = 62.0;
+                        c.look.hg_surface = 50.0;
+                        c.look.hg_flat_maximized = false;
+                        c.look.hg_freeze_behind = false;
+                    })),
+                );
+                l.amount_sub(
+                    tr("Frost"),
+                    tr("How strongly the backdrop is blurred. Drag to the left for clear glass."),
+                    &format!("{}", cfg.look.hg_frost.round() as i32),
+                    cfg.look.hg_frost / 100.0,
+                    Slide::HgFrost,
+                );
+                l.amount_sub(
+                    tr("Glass tint"),
+                    tr("How strongly the theme tint covers the backdrop. In dark theme it also dims."),
+                    &format!("{}", cfg.look.hg_tint.round() as i32),
+                    cfg.look.hg_tint / 100.0,
+                    Slide::HgTint,
+                );
+                l.amount_sub(
+                    tr("Edge refraction"),
+                    tr("How strongly glass edges bend the backdrop behind them."),
+                    &format!("{}", cfg.look.hg_refraction.round() as i32),
+                    cfg.look.hg_refraction / 100.0,
+                    Slide::HgRefraction,
+                );
+                l.amount_sub(
+                    tr("Colour saturation"),
+                    tr("Adjust the saturation of colours seen through the glass."),
+                    &format!("{}", cfg.look.hg_saturation.round() as i32),
+                    cfg.look.hg_saturation / 100.0,
+                    Slide::HgSaturation,
+                );
+                l.amount_sub(
+                    tr("Surface coverage"),
+                    tr("How strongly app surfaces cover the glass. At zero there is no overlay."),
+                    &format!("{}", cfg.look.hg_surface.round() as i32),
+                    cfg.look.hg_surface / 100.0,
+                    Slide::HgSurface,
+                );
+                l.toggle(tr("Disable edge refraction when maximized"), "", cfg.look.hg_flat_maximized, |c| c.look.hg_flat_maximized ^= true);
+                l.toggle(tr("Pause glass updates in background"), tr("Keeps the last captured frame while inactive and pointer is outside"), cfg.look.hg_freeze_behind, |c| {
+                    c.look.hg_freeze_behind ^= true
+                });
+            } else if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
+                let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
+                l.ui.slider(r, (cfg.look.tint / 0.95).clamp(0.0, 1.0), None, tr("Tint"), Slide::Tint);
             }
         } else {
             l.note(tr("Transparency effects are switched off in Windows, so the glass is solid."));
-        }
-        if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
-            let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-            l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
         }
         l.amount(tr("Shadows"), &percent(cfg.look.shadows), cfg.look.shadows / 100.0, Slide::Shadows);
     }
@@ -905,6 +1032,11 @@ fn pill(l: &mut List) {
         l.toggle(tr("How far the song is"), tr("A thin line at the bottom of the pill"), cfg.pill.progress, |c| c.pill.progress ^= true);
         l.toggle(tr("The player on its own"), tr("A click on the music opens only the player instead of all of Home"), cfg.pill.player, |c| c.pill.player ^= true);
         l.toggle(tr("Lyrics"), tr("Title and artist of what plays go to lrclib.net"), cfg.pill.lyrics, |c| c.pill.lyrics ^= true);
+        if cfg.pill.lyrics {
+            let effects = [(tr("Karaoke"), LyricEffect::Karaoke), (tr("Glow"), LyricEffect::Glow), (tr("Underline"), LyricEffect::Underline), (tr("Plain"), LyricEffect::Plain)];
+            let items: Vec<_> = effects.into_iter().map(|(n, e)| (n.to_string(), cfg.pill.lyrics_effect == e, Act::Set(Rc::new(move |c| c.pill.lyrics_effect = e)))).collect();
+            l.choose(tr("Lyrics highlight"), tr("Shows where the song is within the current line"), &items);
+        }
     }
     if st.bright.is_some() {
         l.toggle(tr("Brightness"), tr("The pill shows it instead of the Windows bubble"), cfg.pill.brightness, |c| c.pill.brightness ^= true);

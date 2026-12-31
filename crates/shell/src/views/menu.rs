@@ -3,7 +3,7 @@ use crate::search;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine};
+use smooth_core::config::{AtRest, Bar, Calendar, Config, DateShows, Detail, Engine, Glass, MenuGlass};
 use smooth_core::i18n::tr;
 use smooth_core::jumps;
 use smooth_core::removal::{self, Remove};
@@ -252,6 +252,47 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             let now = st.only().map(|d| &d.key);
             let line = |key: Option<&String>, label: &str| i(if now == key { g::CHECK } else { NONE }, label, Act::Only(key.cloned()));
             [line(None, tr("All screens"))].into_iter().chain(st.choice().iter().map(|d| line(Some(&d.key), &d.name))).collect()
+        }
+        Menu::Glass => {
+            let now = st.cfg.look.effective_window_glass();
+            let choices = [(Glass::Mica, tr("Mica")), (Glass::MicaAlt, tr("Mica Alt")), (Glass::Acrylic, tr("Acrylic")), (Glass::Solid, tr("Solid")), (Glass::Hyper, tr("HyperGlass (GPU only)"))];
+            choices
+                .into_iter()
+                .map(|(g_kind, label)| {
+                    i(
+                        if now == g_kind { g::CHECK } else { NONE },
+                        label,
+                        Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| {
+                            c.look.glass = g_kind;
+                            c.look.glass_scope = smooth_core::config::GlassScope::Custom;
+                        })),
+                    )
+                })
+                .collect()
+        }
+        Menu::MenuGlass => {
+            let now = st.cfg.look.menu_glass;
+            let choices = [
+                (MenuGlass::Same, tr("Same as window")),
+                (MenuGlass::Mica, tr("Mica")),
+                (MenuGlass::MicaAlt, tr("Mica Alt")),
+                (MenuGlass::Acrylic, tr("Acrylic")),
+                (MenuGlass::Solid, tr("Solid")),
+                (MenuGlass::Hyper, tr("HyperGlass (GPU only)")),
+            ];
+            choices
+                .into_iter()
+                .map(|(m_kind, label)| {
+                    i(
+                        if now == m_kind { g::CHECK } else { NONE },
+                        label,
+                        Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| {
+                            c.look.menu_glass = m_kind;
+                            c.look.glass_scope = smooth_core::config::GlassScope::Custom;
+                        })),
+                    )
+                })
+                .collect()
         }
         Menu::Date => {
             let line = |d: DateShows| {

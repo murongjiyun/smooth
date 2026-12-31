@@ -128,6 +128,8 @@ pub enum Tick {
     Update,
     /// What an update has left behind can go.
     Clean,
+    /// Refresh HyperGlass desktop capture and optical refraction lenses.
+    Hyper,
     Save,
     Restyle,
     /// The sliders for the place and the size of the bar are at rest.
@@ -422,7 +424,7 @@ fn power_source_changed(before: Option<power::Battery>, after: Option<power::Bat
 }
 /// What a song is remembered by.
 fn song_key(t: &media::Track) -> String {
-    format!("{}\n{}", t.title, t.artist)
+    format!("{}\n{}\n{}\n{}\n{}", t.app, t.title, t.artist, t.album, t.duration.round() as i64)
 }
 
 /// The names of the apps that share a program with others, for `tasks::match_window`.
@@ -1129,6 +1131,21 @@ impl App {
             }
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
+            Tick::Hyper => {
+                if !self.solid() && self.st.cfg.look.uses_gpu_glass() && self.visible {
+                    let paused = self.st.cfg.look.hg_freeze_behind && self.shown.panel.is_none() && self.shown.menu.is_none() && self.hover.is_none();
+                    if paused {
+                        self.after(Tick::Hyper, 120);
+                    } else {
+                        let mut moving = false;
+                        for s in &self.screens {
+                            let wall = self.walls.get(&s.m.id);
+                            moving |= s.tick_hyper(wall);
+                        }
+                        self.after(Tick::Hyper, if moving { 16 } else { 33 });
+                    }
+                }
+            }
             Tick::Save => self.save(),
             Tick::Reread => self.reread(),
             Tick::Restyle => self.restyle(),
@@ -1263,6 +1280,9 @@ impl App {
                     self.after(Tick::Look, 0);
                     if self.st.cfg.alerts.any_agents() {
                         self.after(Tick::Agents, 0);
+                    }
+                    if !self.solid() && self.st.cfg.look.uses_gpu_glass() {
+                        self.after(Tick::Hyper, 16);
                     }
                 }
             }
@@ -2020,10 +2040,12 @@ impl App {
     }
     /// Without transparency in Windows there is nothing to blur, and a contrast theme wants a plain background.
     fn solid(&self) -> bool {
-        !self.st.look.transparency || self.st.contrast.is_some() || self.st.cfg.look.glass == Glass::Solid
+        !self.st.look.transparency
+            || self.st.contrast.is_some()
+            || (self.st.cfg.look.effective_bar_glass() == Glass::Solid && self.st.cfg.look.effective_window_glass() == Glass::Solid && self.st.cfg.look.effective_menu_glass() == Glass::Solid)
     }
     fn wallpaper_glass(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && (!util::live_glass() || self.st.saving()))
+        self.st.cfg.look.uses_wallpaper_backdrop() || (self.st.cfg.look.effective_window_glass() == Glass::Live && (!util::live_glass() || self.st.saving()))
     }
     pub fn restyle(&mut self) {
         let solid = self.solid();
@@ -2031,6 +2053,11 @@ impl App {
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
             let _ = s.restyle(&self.st, self.motion, solid, wall);
+        }
+        if !solid && self.st.cfg.look.uses_gpu_glass() {
+            self.after(Tick::Hyper, 16);
+        } else {
+            self.cancel(Tick::Hyper);
         }
         self.dirty = topic::ALL;
     }
@@ -2060,6 +2087,7 @@ impl App {
     }
     fn build(&mut self) -> Result<()> {
         self.screens.clear();
+        smooth_compose::HyperGpu::close();
         // A game that changes the resolution brings us here while it has the screen.
         let full = wins::fullscreen(wins::foreground());
         for m in self.monitors() {
@@ -2145,7 +2173,7 @@ impl App {
     /// The words that go with what is playing, as far as they are known. Who skips through a list wants none of them, so
     /// nobody is asked before a song has played for a moment.
     fn lyrics(&mut self) {
-        let song = self.st.music().filter(|t| self.st.cfg.pill.lyrics && t.duration > 0.0);
+        let song = self.st.music().filter(|_t| self.st.cfg.pill.lyrics);
         let found = song.and_then(|t| Some((self.songs.get(&song_key(t))?, t.duration)));
         let lines = found.and_then(|(all, length)| Some(lyrics::pick(all.as_ref()?, length).map_or_else(|| [].into(), |s| s.lines.clone())));
         let wish = song.filter(|t| found.is_none() && t.playing && !self.run.hands_off).map(song_key).unwrap_or_default();
@@ -2165,13 +2193,14 @@ impl App {
     fn ask_lyrics(&mut self) {
         let key = std::mem::take(&mut self.wish);
         let Some(t) = self.st.music().filter(|t| song_key(t) == key) else { return };
-        let url = lyrics::address(&t.title, &t.artist, t.duration);
+        let query = lyrics::Query { app: t.app.clone(), title: t.title.clone(), artist: t.artist.clone(), album: t.album.clone(), duration: t.duration };
+        let ok = lyrics::queryable(&query);
         if self.songs.len() > 200 {
             self.songs.clear();
         }
-        self.songs.insert(key.clone(), if url.is_some() { None } else { Some(vec![]) });
-        if let Some(url) = url {
-            jobs::songs(&self.link, key, url);
+        self.songs.insert(key.clone(), if ok { None } else { Some(vec![]) });
+        if ok {
+            jobs::songs(&self.link, key, query);
         }
         self.lyrics();
     }
@@ -2488,12 +2517,20 @@ impl App {
                 covered.push(s.m.id);
             }
         }
+        let mut flat_changed = false;
         for s in &mut self.screens {
             // What is full screen has no bar next to it.
-            let filled = self.st.cfg.bar.backing == Backing::Filled && !covered.contains(&s.m.id) && self.st.wins.iter().any(|w| !w.minimized && wins::fills(w.hwnd, s.m.id));
+            let any_max = !covered.contains(&s.m.id) && self.st.wins.iter().any(|w| !w.minimized && wins::fills(w.hwnd, s.m.id));
+            let filled = self.st.cfg.bar.backing == Backing::Filled && any_max;
             if std::mem::replace(&mut s.filled, filled) != filled {
                 self.dirty |= topic::VIEW;
             }
+            if std::mem::replace(&mut s.maximized, any_max) != any_max && self.st.cfg.look.hg_flat_maximized && self.st.cfg.look.uses_gpu_glass() {
+                flat_changed = true;
+            }
+        }
+        if flat_changed {
+            self.after(Tick::Restyle, 25);
         }
         let front_is_game = !covered.is_empty() && {
             let exe = self.st.wins.iter().find(|w| w.hwnd == front).map(|w| w.exe.to_lowercase()).unwrap_or_default();
@@ -3502,7 +3539,7 @@ impl App {
                 self.gfx.shared.set_family(&now.look.font);
             }
             self.look();
-            if (was.look.glass, was.look.saving) != (now.look.glass, now.look.saving) {
+            if (was.look.glass, was.look.glass_scope, was.look.menu_glass, was.look.saving) != (now.look.glass, now.look.glass_scope, now.look.menu_glass, now.look.saving) {
                 self.wallpaper();
             }
             self.after(Tick::Restyle, 25);
@@ -3714,6 +3751,7 @@ impl App {
         smooth_platform::indicator::stop();
         self.tray_hover.end();
         self.screens.clear();
+        smooth_compose::HyperGpu::close();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
             self.rooms.clone().follow_soon();

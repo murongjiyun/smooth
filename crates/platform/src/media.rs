@@ -18,6 +18,7 @@ pub struct Track {
     pub app: String,
     pub title: String,
     pub artist: String,
+    pub album: String,
     pub cover: Option<Arc<Pixels>>,
     pub playing: bool,
     /// Seconds at the moment `at`.
@@ -48,10 +49,10 @@ impl PartialEq for Track {
             (a, b) => a.is_none() && b.is_none(),
         };
         same_cover
-            && (&self.app, &self.title, &self.artist, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek)
-                == (&o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek)
+            && (&self.app, &self.title, &self.artist, &self.album, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek)
+                == (&o.app, &o.title, &o.artist, &o.album, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek)
             && (self.source, self.sources) == (o.source, o.sources)
-            && (self.now() - o.now()).abs() < 1.5
+            && (self.now() - o.now()).abs() < 0.35
     }
 }
 
@@ -281,31 +282,152 @@ fn place<T: PartialEq>(all: &[T], one: &T, app: &str, name: impl Fn(&T) -> Strin
     })
 }
 
-fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), all: &[Session]) -> Result<Track> {
+struct FallbackClock {
+    key: (String, String, String),
+    started_at: Instant,
+    changed_at: Option<Instant>,
+    base_pos: f64,
+    base_at: Instant,
+    playing: bool,
+    duration: f64,
+}
+
+impl FallbackClock {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self { key: Default::default(), started_at: now, changed_at: None, base_pos: 0.0, base_at: now, playing: false, duration: 0.0 }
+    }
+
+    fn resolve(&mut self, app: &str, title: &str, artist: &str, playing: bool) -> (f64, f64) {
+        let now = Instant::now();
+        let key = (app.to_string(), title.to_string(), artist.to_string());
+        if self.key != key {
+            let first = self.key.0.is_empty();
+            self.key = key;
+            self.started_at = now;
+            self.changed_at = if first { None } else { Some(now) };
+            self.base_pos = 0.0;
+            self.base_at = now;
+            self.playing = playing;
+            self.duration = 0.0;
+        } else if self.playing != playing {
+            if self.playing {
+                self.base_pos += self.base_at.elapsed().as_secs_f64();
+            }
+            self.base_at = now;
+            self.playing = playing;
+        }
+
+        // NetEase Cloud Music (`cloudmusic.exe`) SMTC omits timeline (`end == 0, pos == 0`).
+        // If BetterNCM InfLink is writing real-time `[InfLink] [Native]: pos / dur` into `web.log`,
+        // use it for exact seek-aware sync; otherwise fall back to our pause-aware local play clock.
+        let low = app.to_lowercase();
+        if low.contains("cloudmusic") || low.contains("netease") {
+            let since_change = self.changed_at.map(|t| t.elapsed().as_secs_f64());
+            if let Some((pos, dur)) = read_ncm_inflink(playing, since_change) {
+                self.base_pos = pos;
+                self.base_at = now;
+                self.duration = dur;
+                return (pos, dur);
+            }
+        }
+
+        let pos = self.base_pos + if self.playing { self.base_at.elapsed().as_secs_f64() } else { 0.0 };
+        let pos = if self.duration > 0.0 { pos.min(self.duration) } else { pos };
+        (pos.max(0.0), self.duration)
+    }
+}
+
+/// Read the latest `[InfLink] [Native]: <pos> / <dur>` line from `%LOCALAPPDATA%\Netease\CloudMusic\web.log`.
+fn read_ncm_inflink(playing: bool, since_change: Option<f64>) -> Option<(f64, f64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let path = std::path::PathBuf::from(local).join("Netease").join("CloudMusic").join("web.log");
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let take = len.min(8192);
+    file.seek(SeekFrom::Start(len - take)).ok()?;
+    let mut buf = vec![0u8; take as usize];
+    file.read_exact(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    let now_day_sec = st.wHour as f64 * 3600.0 + st.wMinute as f64 * 60.0 + st.wSecond as f64 + st.wMilliseconds as f64 / 1000.0;
+
+    for line in text.lines().rev() {
+        let Some(tag_idx) = line.find("[InfLink]") else { continue };
+        let after_tag = &line[tag_idx..];
+        let Some(colon) = after_tag.rfind("]: ") else { continue };
+        let nums = &after_tag[colon + 3..];
+        let end_quote = nums.find('"').unwrap_or(nums.len());
+        let Some((pos_s, dur_s)) = nums[..end_quote].split_once('/') else { continue };
+        let (Ok(pos), Ok(dur)) = (pos_s.trim().parse::<f64>(), dur_s.trim().parse::<f64>()) else { continue };
+        if !pos.is_finite() || !dur.is_finite() || pos < 0.0 || dur <= 10.0 {
+            continue;
+        }
+        // Parse local timestamp `[MMDD/HHMMSS.mmm:`
+        let ts = line.strip_prefix('[')?.split(':').next()?;
+        let (mmdd, hhmmss) = ts.split_once('/')?;
+        if mmdd.len() != 4 || hhmmss.len() < 6 {
+            continue;
+        }
+        let month: u16 = mmdd[0..2].parse().ok()?;
+        let day: u16 = mmdd[2..4].parse().ok()?;
+        if month != st.wMonth || day != st.wDay {
+            continue;
+        }
+        let hh: f64 = hhmmss[0..2].parse().ok()?;
+        let mm: f64 = hhmmss[2..4].parse().ok()?;
+        let ss: f64 = hhmmss[4..].parse().ok()?;
+        let log_sec = hh * 3600.0 + mm * 60.0 + ss;
+        let age = now_day_sec - log_sec;
+        let max_age = if playing { 5.0 } else { 300.0 };
+        if !(-1.5..=max_age).contains(&age) {
+            return None;
+        }
+        // Avoid adopting the previous track's final log line right after a track switch.
+        if let Some(elapsed) = since_change {
+            if age > elapsed + 0.15 && pos > 5.0 {
+                return None;
+            }
+        }
+        let adjusted = if playing { (pos + age.max(0.0)).min(dur) } else { pos.min(dur) };
+        return Some((adjusted.max(0.0), dur));
+    }
+    None
+}
+
+fn read(s: &Session, song: &(String, String, String, Option<Arc<Pixels>>), all: &[Session], clock: &mut FallbackClock) -> Result<(Track, bool)> {
     let i = s.GetPlaybackInfo()?;
     let c = i.Controls()?;
     let t = s.GetTimelineProperties()?;
     let playing = i.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
-    let end = t.EndTime()?.Duration as f64 / TICKS - t.StartTime()?.Duration as f64 / TICKS;
+    let start = t.StartTime()?.Duration as f64 / TICKS;
+    let end = t.EndTime()?.Duration as f64 / TICKS - start;
     // The position is as old as its timestamp says.
     let stamp = t.LastUpdatedTime()?.UniversalTime as f64 / TICKS - 11_644_473_600.0;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let age = if playing && stamp > 1e9 { (now - stamp).clamp(0.0, 6.0 * 3600.0) } else { 0.0 };
-    Ok(Track {
-        app: name(s),
+    let app = name(s);
+    let smtc_missing_timeline = end <= 0.0;
+    let (position, duration) = if smtc_missing_timeline { clock.resolve(&app, &song.0, &song.1, playing) } else { (((t.Position()?.Duration as f64 / TICKS - start) + age).max(0.0), end.max(0.0)) };
+    let track = Track {
+        app,
         title: song.0.clone(),
         artist: song.1.clone(),
-        cover: song.2.clone(),
+        album: song.2.clone(),
+        cover: song.3.clone(),
         playing,
-        position: (t.Position()?.Duration as f64 / TICKS + age).max(0.0),
-        duration: end.max(0.0),
+        position,
+        duration,
         at: Instant::now(),
         can_next: c.IsNextEnabled()?,
         can_prev: c.IsPreviousEnabled()?,
         can_seek: c.IsPlaybackPositionEnabled()? && end > 0.0,
         source: place(all, s, &name(s), name),
         sources: all.len(),
-    })
+    };
+    Ok((track, smtc_missing_timeline))
 }
 
 pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
@@ -325,7 +447,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         }));
         let mut watch: Option<Watch> = None;
         let mut picked: Option<(Session, String)> = None;
-        let mut song = (String::new(), String::new(), None);
+        let mut song = (String::new(), String::new(), String::new(), None);
         // Has a missing cover been asked for a second time?
         let mut again = false;
         let mut last: Option<Track> = None;
@@ -334,6 +456,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut players = Vec::new();
         let mut sequence = 0;
         let mut all: Vec<Session> = vec![];
+        let mut clock = FallbackClock::new();
         loop {
             if news.sessions {
                 all = m.GetSessions().map(|v| v.into_iter().collect()).unwrap_or_default();
@@ -399,33 +522,44 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                     Some(Cmd::Seek(t)) => s.TryChangePlaybackPositionAsync((t * TICKS) as i64).map(|_| ()),
                     _ => Ok(()),
                 };
-                if !(news.song || again || song.0.is_empty()) && song.2.is_none() {
+                if !(news.song || again || song.0.is_empty()) && song.3.is_none() {
                     (news.song, again) = (true, true);
                 }
                 if news.song {
                     if let Ok(p) = answer(s.TryGetMediaPropertiesAsync()) {
                         let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
                         let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
+                        let album = p.AlbumTitle().map(|t| t.to_string()).unwrap_or_default();
                         let new = p.Thumbnail().ok().and_then(|t| cover(&t));
                         // Keep the same picture object when nothing changed, so nothing is redrawn.
-                        let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
+                        let keep = song.0 == title && song.1 == artist && song.2 == album && song.3.as_deref() == new.as_ref();
                         if !keep {
-                            again &= song.0 == title && song.1 == artist;
-                            song = (title, artist, new.map(Arc::new));
+                            again &= song.0 == title && song.1 == artist && song.2 == album;
+                            song = (title, artist, album, new.map(Arc::new));
                         }
                     }
                 }
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, &all).ok()).filter(|t| !t.title.is_empty());
+            let read_res = watch.as_ref().and_then(|w| read(&w.session, &song, &all, &mut clock).ok());
+            let poll_fallback = read_res.as_ref().is_some_and(|(t, missing)| *missing && t.playing && !t.title.is_empty());
+            let now = read_res.map(|(t, _)| t).filter(|t| !t.title.is_empty());
             if now != last {
                 last = now.clone();
                 post(now);
             }
-            (news, wish) = match rx.recv() {
-                Ok(c) => gather(c, &rx),
-                Err(_) => break,
+            (news, wish) = if poll_fallback {
+                match rx.recv_timeout(Duration::from_millis(750)) {
+                    Ok(c) => gather(c, &rx),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (News::default(), None),
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(c) => gather(c, &rx),
+                    Err(_) => break,
+                }
             };
         }
     });

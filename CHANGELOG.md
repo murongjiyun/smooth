@@ -3,6 +3,22 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.1-mod.1
+
+> Unofficial community modification based on `fursonek/smooth` v0.7.1 (GNU GPL v3). See [MOD_GUIDE.md](MOD_GUIDE.md) for full details and NetEase Cloud Music setup instructions.
+
+### Added
+
+- **1:1 RustyFiles HyperGlass & Glass Appearance Panel**: Full D3D11 physical bevel refraction (`glass.hlsl`), 9-level Jimenez blur pyramid, DXGI Desktop Duplication live backdrop, 4 glass scope presets (`All glass` / `Dock only` / `Glass off` / `Custom`), independent Window & Menu background selectors (`Mica` / `Mica Alt` / `Acrylic` / `Solid` / `HyperGlass`), 5 live optical sliders (`Frost` / `Glass tint` / `Edge refraction` / `Colour saturation` / `Surface coverage`), 2 switches (`Disable edge refraction when maximized`, `Pause glass updates in background`), and `Reset to defaults`.
+- **Multi-Source Lyrics (QQ Music, NetEase YRC, Kugou, LRCLIB)**: App-aware search & candidate scoring (title, artist, album, Live/studio consistency, duration), with NetEase word-by-word YRC parsing and automatic fallback to LRCLIB.
+- **4 GPU-Composited Lyric Highlight Effects**: Selectable under *Settings → Pill → Lyric highlight* (`Karaoke`, `Glow`, `Underline`, `Plain`) for both the taskbar pill and the Home/Player lyrics panel.
+- **NetEase Cloud Music Timeline Compatibility**: Supports `duration == 0` matching, `BetterNCM` + `InfLink-rs` real-time timeline sync, and a pause-aware local fallback clock when SMTC omits timeline properties.
+
+### Changed
+
+- Unlocked the glass tint floor in `color.rs` (`0.00–0.95`) and removed the forced light-mode opacity thickener for clearer glass in light theme.
+- Tightened SMTC timeline sync tolerance (`1.5s → 0.35s`) and subtracted `StartTime` offset for accurate lyric alignment.
+
 ## 0.7.1
 
 ### Fixed

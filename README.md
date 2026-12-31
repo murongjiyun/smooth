@@ -1,3 +1,10 @@
+> **非官方修改版 / Unofficial Modified Fork (GPL-3.0-only)**
+>
+> 本仓库基于 [`fursonek/smooth`](https://github.com/fursonek/smooth) `v0.7.1` 进行二次开发，**不是** `fursonek` 官方发布版本。全部源码遵循原项目 **GNU GPL v3** 开源协议并保留原作者与上游组件版权声明。
+>
+> - **核心新增**：1:1 移植 RustyFiles 液态玻璃（HyperGlass / 亚克力 / 云母全套面板与 5 项光学参数）、QQ 音乐 / 网易云音乐（含 YRC 逐字）/ 酷狗 / LRCLIB 多源歌词引擎、4 种 GPU 合成唱到哪里歌词动效、以及网易云 3.x SMTC 进度同步适配。
+> - **完整改动清单与网易云配置教程**：请直接阅读 [**MOD_GUIDE.md**](MOD_GUIDE.md)。
+
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>

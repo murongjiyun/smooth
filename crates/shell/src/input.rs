@@ -954,7 +954,12 @@ impl App {
                 self.st.size = Some(General::size_at(v));
                 self.dirty |= topic::VIEW;
             }
-            Slide::Tint => self.set(|c| c.look.tint = 0.3 + 0.65 * v),
+            Slide::Tint => self.set(|c| c.look.tint = 0.95 * v),
+            Slide::HgFrost => self.set(|c| c.look.hg_frost = (v * 100.0).round()),
+            Slide::HgTint => self.set(|c| c.look.hg_tint = (v * 100.0).round()),
+            Slide::HgRefraction => self.set(|c| c.look.hg_refraction = (v * 100.0).round()),
+            Slide::HgSaturation => self.set(|c| c.look.hg_saturation = (v * 100.0).round()),
+            Slide::HgSurface => self.set(|c| c.look.hg_surface = (v * 100.0).round()),
             Slide::Growth => self.set(|c| c.bar.growth = ((Bar::GROWTH_MIN + (Bar::GROWTH_MAX - Bar::GROWTH_MIN) * v) * 20.0).round() / 20.0),
             Slide::Recent => self.set(|c| c.bar.recent = (Bar::RECENT_MAX as f32 * v).round() as u8),
             Slide::Shadows => self.set(|c| c.look.shadows = (v * 20.0).round() * 5.0),

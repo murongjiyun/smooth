@@ -9,7 +9,7 @@ use crate::win;
 use smooth_compose::painter::Shared;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, HyperConfig, HyperGpu, HyperParams, Layer, Shape, Thumbs};
 use smooth_core::color::Color;
 use smooth_core::config::{Backing, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
 use smooth_core::layout::Seat;
@@ -229,6 +229,8 @@ pub struct Overlay {
     band: Option<Glass>,
     /// A window fills this screen, up to the bar.
     pub filled: bool,
+    /// Any maximized window is currently present on this screen (used by `hg_flat_maximized`).
+    pub maximized: bool,
     /// The thin line where a hidden bar is, and its colour.
     line: Option<(Frame, Color)>,
     /// The islands, and what opens above them.
@@ -236,6 +238,8 @@ pub struct Overlay {
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
+    bar_style: GlassStyle,
+    menu_style: GlassStyle,
     wall: Option<Layer>,
     lens: Lens,
     thumbs: Thumbs,
@@ -325,10 +329,13 @@ impl Overlay {
             band: None,
             line: None,
             filled: false,
+            maximized: false,
             bars,
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
+            bar_style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
+            menu_style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st), edge.inward(-1.0))?,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -417,36 +424,125 @@ impl Overlay {
         (x, y, RECT { left, top, right, bottom })
     }
 
+    fn style_for(&self, st: &State, solid: bool, kind: smooth_core::config::Glass, wall_brush: Option<&CompositionBrush>) -> Result<GlassStyle> {
+        use smooth_core::config::Glass as G;
+        let flat = st.cfg.look.hg_flat_maximized && self.maximized;
+        let (backdrop, hyper) = if solid || kind == G::Solid {
+            (Backdrop::Solid, None)
+        } else {
+            match kind {
+                G::Hyper => {
+                    let h = HyperConfig {
+                        hmon: self.m.id,
+                        params: HyperParams {
+                            frost: st.cfg.look.hg_frost,
+                            refraction: if flat { 0.0 } else { st.cfg.look.hg_refraction },
+                            saturation: st.cfg.look.hg_saturation,
+                            tint: st.cfg.look.hg_tint,
+                            surface: st.cfg.look.hg_surface,
+                            acrylic: 0.0,
+                        },
+                        scale: self.scale,
+                        dark: st.pal.dark,
+                    };
+                    (Backdrop::Live, Some(h))
+                }
+                G::Acrylic => {
+                    let h = HyperConfig {
+                        hmon: self.m.id,
+                        params: HyperParams { frost: 100.0, refraction: 0.0, saturation: st.cfg.look.hg_saturation, tint: st.cfg.look.hg_tint, surface: st.cfg.look.hg_surface, acrylic: 1.0 },
+                        scale: self.scale,
+                        dark: st.pal.dark,
+                    };
+                    (Backdrop::Live, Some(h))
+                }
+                G::Mica | G::MicaAlt | G::Wallpaper => match wall_brush {
+                    Some(b) => (Backdrop::Wallpaper(b.clone()), None),
+                    None => (Backdrop::Live, None),
+                },
+                G::Live => (Backdrop::Live, None),
+                G::Solid => (Backdrop::Solid, None),
+            }
+        };
+        Ok(GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?.with_hyper(hyper))
+    }
+
     /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
     pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
-        let backdrop = match wall {
-            _ if solid => Backdrop::Solid,
-            Some(b) => {
+        let gpu_on = !solid && st.cfg.look.uses_gpu_glass();
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowDisplayAffinity(
+                smooth_platform::util::hwnd(self.show),
+                if gpu_on { windows::Win32::UI::WindowsAndMessaging::WDA_EXCLUDEFROMCAPTURE } else { windows::Win32::UI::WindowsAndMessaging::WDA_NONE },
+            );
+        }
+        if gpu_on {
+            if let Some(gpu) = HyperGpu::shared() {
+                gpu.borrow_mut().poll_monitor(self.m.id, wall);
+            }
+        }
+        let wall_brush = match wall {
+            Some(b) if !solid => {
                 let l = self.gfx.layer()?;
                 l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
                 l.stretch()?;
-                let brush = l.brush().cast()?;
+                let brush: CompositionBrush = l.brush().cast()?;
                 self.wall = Some(l);
-                Backdrop::Wallpaper(brush)
+                Some(brush)
             }
-            None => Backdrop::Live,
+            _ => None,
         };
-        self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), self.edge.inward(-1.0))?;
+        let win_kind = st.cfg.look.effective_window_glass();
+        let bar_kind = st.cfg.look.effective_bar_glass();
+        let menu_kind = st.cfg.look.effective_menu_glass();
+        self.style = self.style_for(st, solid, win_kind, wall_brush.as_ref())?;
+        self.bar_style = self.style_for(st, solid, bar_kind, wall_brush.as_ref())?;
+        self.menu_style = self.style_for(st, solid, menu_kind, wall_brush.as_ref())?;
         self.feel(st)?;
         let mut done = Ok(());
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.note, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
-            // As in `refresh`, one that fails does not keep the others from it.
+        for s in self.bar.iter_mut().map(|b| &mut b.1) {
+            done = done.and(s.redo(&cx, &self.bar_style));
+        }
+        for s in [&mut self.pop, &mut self.sheet, &mut self.note, &mut self.cargo].into_iter().flatten() {
             done = done.and(s.redo(&cx, &self.style));
         }
+        for s in [&mut self.menu, &mut self.tip].into_iter().flatten() {
+            done = done.and(s.redo(&cx, &self.menu_style));
+        }
         if let Some(b) = &self.band {
-            b.style(&self.style, &st.pal)?;
+            b.style(&self.bar_style, &st.pal)?;
         }
         self.target = None;
         if let Some((l, _)) = self.line.take() {
             self.bars.Children()?.Remove(&l.visual)?;
         }
         done.and(self.touch.tint(Self::glow(st)))
+    }
+
+    /// Poll DXGI Desktop Duplication for this monitor and refresh visible HyperGlass pieces.
+    /// Returns `true` if any glass piece is still animating on a spring.
+    pub fn tick_hyper(&self, wall: Option<&Rc<Bitmap>>) -> bool {
+        if self.out || self.kept_off || self.side == Side::Gone {
+            return false;
+        }
+        if self.style.hyper.is_none() && self.bar_style.hyper.is_none() && self.menu_style.hyper.is_none() {
+            return false;
+        }
+        let changed = HyperGpu::shared().is_some_and(|gpu| gpu.borrow_mut().poll_monitor(self.m.id, wall));
+        let now = Instant::now();
+        let mut moving = false;
+        for g in self
+            .bar
+            .iter()
+            .map(|b| &b.1.glass)
+            .chain([&self.pop, &self.sheet, &self.menu, &self.note, &self.tip, &self.cargo].into_iter().flatten().map(|s| &s.glass))
+            .chain(self.leaving.iter().map(|(s, _)| &s.glass))
+            .chain(self.band.as_ref())
+        {
+            moving |= g.freshen_hyper(now, changed);
+        }
+        moving
     }
 
     /// Keep maximised windows off the bar.
@@ -520,7 +616,7 @@ impl Overlay {
         let (whole, time) = (self.whole(st), motion.popover());
         if whole && self.band.is_none() {
             let b = Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
-            b.style(&self.style, &st.pal)?;
+            b.style(&self.bar_style, &st.pal)?;
             b.flat()?;
             self.bars.Children()?.InsertAtBottom(&b.root)?;
             self.band = Some(b);
@@ -676,7 +772,7 @@ impl Overlay {
                     // Over the edge, as when it comes alone, once the others have begun to make room.
                     let slides = *i == Island::Pill && what == What::Island(*i);
                     let make = || -> Result<(Surface, Carrier)> {
-                        let s = Surface::new(&cx, &self.style, size, &what, *r, grow)?;
+                        let s = Surface::new(&cx, &self.bar_style, size, &what, *r, grow)?;
                         let c = Carrier::new(&self.gfx, &s.glass)?;
                         self.bars.Children()?.InsertAtTop(&c.visual)?;
                         Ok((s, c))
@@ -788,7 +884,8 @@ impl Overlay {
                         continue;
                     }
                     let make = || -> Result<Surface> {
-                        let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                        let st_ref = if matches!(p.what, What::Menu(_) | What::Tip(_)) { &self.menu_style } else { &self.style };
+                        let s = Surface::new(&cx, st_ref, size, &p.what, r, anchor)?;
                         // A notification must not cover what somebody has opened.
                         let all = self.panels.Children()?;
                         if p.what == What::Note {

@@ -132,7 +132,27 @@ choice!(
     /// The date on the bar: `Thu 14`, the short one of Windows, or that one with the day of the week in front.
     DateShows { Day, Windows, Full, Off }
 );
-choice!(Glass { Live, Wallpaper, Solid });
+choice!(Glass { Live, Hyper, Mica, MicaAlt, Acrylic, Wallpaper, Solid });
+choice!(
+    /// RustyFiles-style glass application scope.
+    GlassScope { All, DockOnly, Off, Custom }
+);
+choice!(
+    /// Popup menu & dropdown background material.
+    MenuGlass { Same, Mica, MicaAlt, Acrylic, Solid, Hyper }
+);
+impl MenuGlass {
+    pub fn resolve(self, win: Glass) -> Glass {
+        match self {
+            MenuGlass::Same => win,
+            MenuGlass::Mica => Glass::Mica,
+            MenuGlass::MicaAlt => Glass::MicaAlt,
+            MenuGlass::Acrylic => Glass::Acrylic,
+            MenuGlass::Solid => Glass::Solid,
+            MenuGlass::Hyper => Glass::Hyper,
+        }
+    }
+}
 choice!(
     /// The thin line around the glass.
     Border { Normal, Clear, Off }
@@ -448,9 +468,19 @@ pub struct Switcher {
 #[serde(default)]
 pub struct Look {
     pub theme: Theme,
+    pub glass_scope: GlassScope,
     pub glass: Glass,
-    /// 0.3 (clear) – 0.95 (nearly solid).
+    pub menu_glass: MenuGlass,
+    /// 0.0 (clear) – 0.95 (nearly solid).
     pub tint: f32,
+    /// HyperGlass (RustyFiles optical engine) settings, matching RustyFiles 1:1.
+    pub hg_frost: f32,
+    pub hg_tint: f32,
+    pub hg_refraction: f32,
+    pub hg_saturation: f32,
+    pub hg_surface: f32,
+    pub hg_flat_maximized: bool,
+    pub hg_freeze_behind: bool,
     /// How dark the shadows are, in per cent. At 0 there are none.
     pub shadows: f32,
     /// How round the corners of islands and panels are, in per cent. At 0 they are square.
@@ -465,6 +495,36 @@ pub struct Look {
     pub marquee: bool,
     pub saving: Saving,
     pub album_colour: bool,
+}
+
+impl Look {
+    pub fn effective_bar_glass(&self) -> Glass {
+        match self.glass_scope {
+            GlassScope::All | GlassScope::DockOnly => Glass::Hyper,
+            GlassScope::Off => Glass::Mica,
+            GlassScope::Custom => self.glass,
+        }
+    }
+    pub fn effective_window_glass(&self) -> Glass {
+        match self.glass_scope {
+            GlassScope::All => Glass::Hyper,
+            GlassScope::DockOnly | GlassScope::Off => Glass::Mica,
+            GlassScope::Custom => self.glass,
+        }
+    }
+    pub fn effective_menu_glass(&self) -> Glass {
+        match self.glass_scope {
+            GlassScope::All => Glass::Hyper,
+            GlassScope::DockOnly | GlassScope::Off => Glass::Mica,
+            GlassScope::Custom => self.menu_glass.resolve(self.glass),
+        }
+    }
+    pub fn uses_gpu_glass(&self) -> bool {
+        [self.effective_bar_glass(), self.effective_window_glass(), self.effective_menu_glass()].iter().any(|g| matches!(g, Glass::Hyper | Glass::Acrylic))
+    }
+    pub fn uses_wallpaper_backdrop(&self) -> bool {
+        [self.effective_bar_glass(), self.effective_window_glass(), self.effective_menu_glass()].iter().any(|g| matches!(g, Glass::Mica | Glass::MicaAlt | Glass::Wallpaper))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -881,6 +941,21 @@ impl Status {
     }
 }
 
+/// How the current lyric line indicates where the song is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LyricEffect {
+    /// Progressive left-to-right color sweep (syllable-timed when YRC is available).
+    #[default]
+    Karaoke,
+    /// Luminous accent glow sweep across the line.
+    Glow,
+    /// Crisp full text with a sleek accent progress line gliding underneath.
+    Underline,
+    /// Classic static whole-line display without sweep animation.
+    Plain,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PillCfg {
@@ -902,6 +977,8 @@ pub struct PillCfg {
     pub player: bool,
     /// The words of the song, line by line. They come from the internet.
     pub lyrics: bool,
+    /// How the current lyric line highlights where the song is.
+    pub lyrics_effect: LyricEffect,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1110,8 +1187,17 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             theme: Theme::Auto,
-            glass: Glass::Live,
+            glass_scope: GlassScope::Custom,
+            glass: Glass::Hyper,
+            menu_glass: MenuGlass::Same,
             tint: 0.62,
+            hg_frost: 52.0,
+            hg_tint: 50.0,
+            hg_refraction: 67.0,
+            hg_saturation: 62.0,
+            hg_surface: 50.0,
+            hg_flat_maximized: false,
+            hg_freeze_behind: false,
             shadows: 100.0,
             corners: 100.0,
             border: Border::Normal,
@@ -1216,7 +1302,19 @@ impl Default for Status {
 }
 impl Default for PillCfg {
     fn default() -> Self {
-        Self { at_rest: AtRest::Greeting, words: String::new(), brightness: true, changes: false, music: true, quiet: vec![], keys: true, progress: false, player: false, lyrics: false }
+        Self {
+            at_rest: AtRest::Greeting,
+            words: String::new(),
+            brightness: true,
+            changes: false,
+            music: true,
+            quiet: vec![],
+            keys: true,
+            progress: false,
+            player: false,
+            lyrics: false,
+            lyrics_effect: LyricEffect::Karaoke,
+        }
     }
 }
 impl Default for Home {
@@ -1419,7 +1517,12 @@ impl Config {
         if let Some(pins) = &mut self.bar.start_pins {
             pins.repair();
         }
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.0, 0.95) } else { 0.62 };
+        for (part, def) in
+            [(&mut self.look.hg_frost, 52.0), (&mut self.look.hg_tint, 50.0), (&mut self.look.hg_refraction, 67.0), (&mut self.look.hg_saturation, 62.0), (&mut self.look.hg_surface, 50.0)]
+        {
+            *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { def };
+        }
         for part in [&mut self.look.shadows, &mut self.look.corners] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
         }

@@ -4,6 +4,7 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
+use crate::hyperglass::{glass_washes, HyperGpu, HyperLens, HyperParams};
 use smooth_motion::{Animated, Spring};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
@@ -37,6 +38,14 @@ pub enum Backdrop {
     Solid,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HyperConfig {
+    pub hmon: isize,
+    pub params: HyperParams,
+    pub scale: f32,
+    pub dark: bool,
+}
+
 pub struct GlassStyle {
     pub backdrop: Backdrop,
     /// None at all, if nobody wants one.
@@ -44,6 +53,7 @@ pub struct GlassStyle {
     shadow_reach: f32,
     /// How far it falls, and which way.
     shadow_drop: (f32, f32),
+    pub hyper: Option<HyperConfig>,
 }
 
 impl GlassStyle {
@@ -64,7 +74,12 @@ impl GlassStyle {
         };
         let shadow = if strength > 0.0 { Some(make()?) } else { None };
         let drop = (reach * 0.18).round();
-        Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop) })
+        Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, shadow_drop: (way.0 * drop, way.1 * drop), hyper: None })
+    }
+
+    pub fn with_hyper(mut self, hyper: Option<HyperConfig>) -> Self {
+        self.hyper = hyper;
+        self
     }
 }
 
@@ -95,11 +110,17 @@ pub struct Shape {
     pub radius: f32,
 }
 
+struct HyperCache {
+    cfg: HyperConfig,
+    last_key: Option<(i32, i32, i32, i32, i32, bool, u64)>,
+}
+
 pub struct Glass {
     gfx: Rc<Gfx>,
     pub root: ContainerVisual,
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
+    hyper_lens: RefCell<Option<HyperLens>>,
     tint: SpriteVisual,
     /// Hardly a trace of white, and only while the glass is drawn anew.
     veil: SpriteVisual,
@@ -118,6 +139,7 @@ pub struct Glass {
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+    hyper_cache: RefCell<Option<HyperCache>>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -183,6 +205,7 @@ impl Glass {
             root,
             props,
             backdrop,
+            hyper_lens: RefCell::new(None),
             tint,
             veil,
             shadow,
@@ -197,7 +220,97 @@ impl Glass {
             lifted: Cell::new((0.0, 0.0)),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
+            hyper_cache: RefCell::new(None),
         })
+    }
+
+    fn release_hyper(&self) {
+        let _ = self.backdrop.SetIsVisible(true);
+        let _ = self.tint.SetIsVisible(true);
+        let _ = self.rim.SetIsVisible(true);
+        if let Some(hl) = self.hyper_lens.borrow_mut().take() {
+            let _ = hl.visual.SetIsVisible(false);
+            if let Ok(parent) = hl.visual.Parent() {
+                let _ = parent.Children().and_then(|kids| kids.Remove(&hl.visual));
+            }
+        }
+    }
+
+    fn bake_hyper(&self, shape: Shape, now: Instant, force: bool) -> Result<()> {
+        let mut slot = self.hyper_cache.borrow_mut();
+        let Some(cache) = slot.as_mut() else {
+            return Ok(());
+        };
+        if shape.rect.w < 4.0 || shape.rect.h < 4.0 {
+            return Ok(());
+        }
+        let Some(gpu) = HyperGpu::shared() else {
+            return Ok(());
+        };
+        let gen = gpu.borrow().generation(cache.cfg.hmon);
+        if gen == 0 {
+            return Ok(());
+        }
+        let still = self.settled(now);
+        let key = (shape.rect.x.round() as i32, shape.rect.y.round() as i32, shape.rect.w.round() as i32, shape.rect.h.round() as i32, shape.radius.round() as i32, still, gen);
+        if !force && cache.last_key == Some(key) {
+            return Ok(());
+        }
+        let goal = self.target().rect;
+        let mut hl_slot = self.hyper_lens.borrow_mut();
+        if hl_slot.is_none() {
+            if let Ok(hl) = HyperLens::new(&self.gfx.compositor, gpu.clone(), goal.w.round().max(4.0) as u32, goal.h.round().max(4.0) as u32) {
+                let _ = hl.visual.StartAnimation(h!("Offset"), &self.expr(h!("Vector3(g.px - g.w * g.ax, g.py - g.h * g.ay, 0)"))?);
+                let _ = hl.visual.StartAnimation(h!("Size"), &self.expr(h!("Vector2(g.w, g.h)"))?);
+                let _ = self.backdrop.Parent()?.Children()?.InsertAbove(&hl.visual, &self.backdrop);
+                *hl_slot = Some(hl);
+            }
+        }
+        if let Some(hl) = hl_slot.as_mut() {
+            match hl.render(cache.cfg.hmon, shape, (goal.w, goal.h), still, cache.cfg.params, cache.cfg.scale, cache.cfg.dark) {
+                Ok(true) => {
+                    let _ = hl.visual.SetIsVisible(true);
+                    let _ = hl.visual.SetOpacity(if self.bare.get() { 0.0 } else { 1.0 });
+                    let _ = self.backdrop.SetIsVisible(false);
+                    let _ = self.rim.SetIsVisible(false);
+                    if cache.cfg.params.acrylic >= 0.5 {
+                        let _ = self.tint.SetIsVisible(false);
+                    } else {
+                        let (win_wash, _) = glass_washes(cache.cfg.dark, cache.cfg.params.surface);
+                        if win_wash <= 0.002 {
+                            let _ = self.tint.SetIsVisible(false);
+                        } else {
+                            let wash_col = if cache.cfg.dark { smooth_shapes::color::rgb(0x18181c).alpha(win_wash) } else { Color::WHITE.alpha(win_wash) };
+                            if let Ok(b) = self.gfx.compositor.CreateColorBrushWithColor(ui_color(wash_col)) {
+                                let _ = self.tint.SetBrush(&b);
+                            }
+                            let _ = self.tint.SetIsVisible(true);
+                        }
+                    }
+                    cache.last_key = Some(key);
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    drop(hl_slot);
+                    self.release_hyper();
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-render HyperGlass if active and visible (either when desktop updated or spring is moving).
+    /// Returns `true` while this glass still has active spring motion.
+    pub fn freshen_hyper(&self, now: Instant, force: bool) -> bool {
+        if !self.visible() && !self.leaving() {
+            return false;
+        }
+        if self.hyper_cache.borrow().is_none() {
+            return false;
+        }
+        let shape = self.shape(now);
+        let _ = self.bake_hyper(shape, now, force);
+        !self.settled(now)
     }
 
     /// For glass that lies on other glass. The live backdrop only knows what is behind the window, so
@@ -272,11 +385,33 @@ impl Glass {
         line.SetStrokeBrush(&rim)?;
         line.SetStrokeThickness(if p.edge.is_some() { 2.0 } else { 1.0 })?;
 
-        let Some(shadow) = &s.shadow else { return self.shadow.SetBrush(None::<&CompositionBrush>) };
+        let Some(shadow) = &s.shadow else {
+            self.shadow.SetBrush(None::<&CompositionBrush>)?;
+            self.apply_hyper(s.hyper);
+            return Ok(());
+        };
         self.shadow.SetBrush(shadow)?;
         let (r, (dx, dy)) = (s.shadow_reach, s.shadow_drop);
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {}, g.py - g.h * g.ay - {}, 0)", r - dx, r - dy)))?)?;
-        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+        self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)?;
+        self.apply_hyper(s.hyper);
+        Ok(())
+    }
+
+    fn apply_hyper(&self, hyper: Option<HyperConfig>) {
+        match hyper {
+            Some(cfg) => {
+                *self.hyper_cache.borrow_mut() = Some(HyperCache { cfg, last_key: None });
+                if self.visible() {
+                    let now = Instant::now();
+                    let _ = self.bake_hyper(self.shape(now), now, true);
+                }
+            }
+            None => {
+                *self.hyper_cache.borrow_mut() = None;
+                self.release_hyper();
+            }
+        }
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {
@@ -323,6 +458,10 @@ impl Glass {
             }
             drive(&self.gfx.compositor, &self.props, NAMES[i], a, target[i], spring, now)?;
         }
+        drop(vals);
+        if self.visible() {
+            let _ = self.bake_hyper(self.shape(now), now, false);
+        }
         Ok(())
     }
     /// Put what has arrived where it belongs once more. A spring that runs while the screen is off can get
@@ -364,6 +503,8 @@ impl Glass {
         self.visible.set(true);
         self.fade_until.set(None);
         self.root.SetIsVisible(true)?;
+        let now = Instant::now();
+        let _ = self.bake_hyper(self.shape(now), now, false);
         fade(&self.root, None, 1.0, Duration::ZERO, Duration::ZERO)?;
         scale(&self.root, None, 1.0, None, Duration::ZERO)
     }
@@ -382,8 +523,13 @@ impl Glass {
         if self.bare.replace(on) == on {
             return Ok(());
         }
+        let target = if on { 0.0 } else { 1.0 };
         let parts: [Visual; 4] = [self.shadow.cast()?, self.backdrop.cast()?, self.tint.cast()?, self.rim.cast()?];
-        parts.iter().try_for_each(|v| fade(v, None, if on { 0.0 } else { 1.0 }, time, Duration::ZERO))
+        parts.iter().try_for_each(|v| fade(v, None, target, time, Duration::ZERO))?;
+        if let Some(hl) = self.hyper_lens.borrow().as_ref() {
+            fade(&hl.visual, None, target, time, Duration::ZERO)?;
+        }
+        Ok(())
     }
     /// It ends where windows begin, so it throws no shadow on them.
     pub fn flat(&self) -> Result<()> {
@@ -441,6 +587,8 @@ impl Glass {
         self.visible.set(true);
         self.fade_until.set(None);
         self.root.SetIsVisible(true)?;
+        let now = Instant::now();
+        let _ = self.bake_hyper(self.shape(now), now, false);
         fade(&self.root, from, 1.0, time, Duration::ZERO)
     }
     pub fn fade_out(&self, time: Duration) -> Result<()> {

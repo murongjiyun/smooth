@@ -467,14 +467,113 @@ pub fn weather(link: &Link, t: &Town, air: bool) {
         link.send(Msg::Weather(turn, w))
     });
 }
-pub fn songs(link: &Link, key: String, url: String) {
+pub fn songs(link: &Link, key: String, query: lyrics::Query) {
     let link = link.clone();
     thread("lyrics", move || {
-        let found = match os::web::get(&url) {
-            Ok(j) => Some(lyrics::songs(&j)),
-            Err(e) if os::web::missing(&e) => Some(vec![]),
-            Err(_) => None,
+        const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)";
+        let mut all: Vec<Song> = vec![];
+        let mut any_ok = false;
+
+        let try_qq = |any_ok: &mut bool, out: &mut Vec<Song>| {
+            for url in lyrics::qq_search_urls(&query) {
+                if let Ok(j) = os::web::get_with(&url, "Referer: https://y.qq.com/\r\n", Some(UA)) {
+                    *any_ok = true;
+                    let cands = lyrics::qq_candidates(&j, &query);
+                    if !cands.is_empty() {
+                        for c in cands.into_iter().take(2) {
+                            if let Ok(lj) = os::web::get_with(&lyrics::qq_lyric_url(&c.id), "Referer: https://y.qq.com/\r\n", Some(UA)) {
+                                if let Some(lines) = lyrics::qq_lyric(&lj) {
+                                    out.push(Song { duration: c.duration, lines: lines.into(), score: c.score });
+                                    if c.score <= 0.5 {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        if !out.is_empty() {
+                            return;
+                        }
+                    }
+                }
+            }
         };
+
+        let try_netease = |any_ok: &mut bool, out: &mut Vec<Song>| {
+            for url in lyrics::netease_search_urls(&query) {
+                if let Ok(j) = os::web::get_with(&url, "Referer: https://music.163.com/\r\n", Some(UA)) {
+                    *any_ok = true;
+                    let cands = lyrics::netease_candidates(&j, &query);
+                    if !cands.is_empty() {
+                        for c in cands.into_iter().take(2) {
+                            if let Ok(lj) = os::web::get_with(&lyrics::netease_lyric_url(&c.id), "Referer: https://music.163.com/\r\n", Some(UA)) {
+                                if let Some(lines) = lyrics::netease_lyric(&lj) {
+                                    let has_yrc = lines.iter().any(|l| !l.words.is_empty());
+                                    // Prefer syllable-timed YRC when duration and artist match closely.
+                                    let bonus = if has_yrc && c.score <= 0.5 { -2.0 } else { 0.0 };
+                                    out.push(Song { duration: c.duration, lines: lines.into(), score: c.score + bonus });
+                                    if c.score <= 0.5 && has_yrc {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                        if !out.is_empty() {
+                            return;
+                        }
+                    }
+                }
+            }
+        };
+
+        let try_kugou = |any_ok: &mut bool, out: &mut Vec<Song>| {
+            if let Ok(j) = os::web::get_with(&lyrics::kugou_search_url(&query), "", Some(UA)) {
+                *any_ok = true;
+                for c in lyrics::kugou_candidates(&j, &query).into_iter().take(2) {
+                    if let Ok(lj) = os::web::get_with(&lyrics::kugou_lyric_url(&c.id, &c.accesskey), "", Some(UA)) {
+                        if let Some(lines) = lyrics::kugou_lyric(&lj) {
+                            out.push(Song { duration: c.duration, lines: lines.into(), score: c.score });
+                            if c.score <= 0.5 {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        let try_lrclib = |any_ok: &mut bool, out: &mut Vec<Song>| {
+            if let Some(url) = lyrics::address(&query.title, &query.artist, query.duration) {
+                match os::web::get(&url) {
+                    Ok(j) => {
+                        *any_ok = true;
+                        out.extend(lyrics::lrclib_songs(&j, &query));
+                    }
+                    Err(e) if os::web::missing(&e) => *any_ok = true,
+                    Err(_) => {}
+                }
+            }
+        };
+
+        for provider in lyrics::providers(&query) {
+            let mut got = vec![];
+            match provider {
+                lyrics::Provider::Qq => try_qq(&mut any_ok, &mut got),
+                lyrics::Provider::NetEase => try_netease(&mut any_ok, &mut got),
+                lyrics::Provider::Kugou => try_kugou(&mut any_ok, &mut got),
+                lyrics::Provider::LrcLib => try_lrclib(&mut any_ok, &mut got),
+            }
+            let has_word_hit = got.iter().any(|s| s.has_words() && s.score <= -1.0 && (s.duration - query.duration).abs() <= 2.5);
+            all.extend(got);
+            // Stop immediately on an exact syllable-timed hit; otherwise allow checking QQ + NetEase so YRC can upgrade line-only LRC.
+            if has_word_hit {
+                break;
+            }
+            if provider == lyrics::Provider::NetEase && all.iter().any(|s| s.score <= 0.5 && (s.duration - query.duration).abs() <= 2.5) {
+                break;
+            }
+        }
+
+        let found = if !all.is_empty() || any_ok { Some(all) } else { None };
         link.send(Msg::Songs(key, found))
     });
 }

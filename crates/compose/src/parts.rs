@@ -246,12 +246,122 @@ impl Marquee {
     }
 }
 
+/// Reveal a painted strip in reading order. Supports both linear sweeps and syllable-timed keyframes on the GPU.
+pub struct Reveal {
+    pub layer: Layer,
+    clip: InsetClip,
+    total_width: f32,
+    span_left: f32,
+    span_width: f32,
+    rtl: bool,
+}
+impl Reveal {
+    pub fn new(layer: Layer, rtl: bool) -> Result<Self> {
+        let width = layer.visual.Size()?.X;
+        Self::with_span(layer, 0.0, width, rtl)
+    }
+
+    pub fn with_span(layer: Layer, span_left: f32, span_width: f32, rtl: bool) -> Result<Self> {
+        let clip = layer.visual.Compositor()?.CreateInsetClip()?;
+        let total_width = layer.visual.Size()?.X;
+        layer.visual.SetClip(&clip)?;
+        Ok(Self { layer, clip, total_width, span_left: span_left.clamp(0.0, total_width), span_width: span_width.clamp(0.0, total_width), rtl })
+    }
+
+    fn inset_for(&self, frac: f32) -> f32 {
+        let frac = frac.clamp(0.0, 1.0);
+        let revealed = self.span_left + self.span_width * frac;
+        (self.total_width - revealed).clamp(0.0, self.total_width)
+    }
+
+    pub fn show(&self, fraction: f32, delay: Duration, time: Duration) -> Result<()> {
+        let side = if self.rtl { h!("LeftInset") } else { h!("RightInset") };
+        let start_inset = self.inset_for(fraction);
+        let end_inset = self.inset_for(1.0);
+        if time < Duration::from_millis(1) {
+            return put(&self.clip, side, start_inset);
+        }
+        let c = self.clip.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, start_inset)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, end_inset, &c.CreateLinearEasingFunction()?)?;
+        a.SetDuration(span(time))?;
+        a.SetDelayTime(span(delay))?;
+        a.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+        self.clip.StartAnimation(side, &a)
+    }
+
+    /// Animate using arbitrary `(time_sec, fraction_0_to_1)` keyframes (e.g., NetEase YRC syllables).
+    pub fn show_keyframes(&self, keys: &[(f64, f32)], now: f64, playing: bool) -> Result<()> {
+        let side = if self.rtl { h!("LeftInset") } else { h!("RightInset") };
+        let cur = eval_keyframes(keys, now);
+        let end_t = keys.last().map_or(now, |&(t, _)| t);
+        if !playing || end_t <= now + 0.005 {
+            return put(&self.clip, side, self.inset_for(cur));
+        }
+        let total_dur = end_t - now;
+        let c = self.clip.Compositor()?;
+        let linear = c.CreateLinearEasingFunction()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, self.inset_for(cur))?;
+        let mut last_p = 0.0f32;
+        for &(t, f) in keys {
+            if t > now + 0.002 && t < end_t - 0.002 {
+                let p = ((t - now) / total_dur).clamp(0.001, 0.999) as f32;
+                if p > last_p + 0.0005 {
+                    a.InsertKeyFrameWithEasingFunction(p, self.inset_for(f), &linear)?;
+                    last_p = p;
+                }
+            }
+        }
+        let end_f = keys.last().map_or(1.0, |&(_, f)| f);
+        a.InsertKeyFrameWithEasingFunction(1.0, self.inset_for(end_f), &linear)?;
+        a.SetDuration(span(Duration::from_secs_f64(total_dur)))?;
+        self.clip.StartAnimation(side, &a)
+    }
+}
+
+fn eval_keyframes(keys: &[(f64, f32)], now: f64) -> f32 {
+    if keys.is_empty() {
+        return 0.0;
+    }
+    if now <= keys[0].0 {
+        return keys[0].1;
+    }
+    for w in keys.windows(2) {
+        let (t0, f0) = w[0];
+        let (t1, f1) = w[1];
+        if now <= t1 {
+            let span = (t1 - t0).max(1e-6);
+            return f0 + (f1 - f0) * ((now - t0) / span) as f32;
+        }
+    }
+    keys.last().map_or(1.0, |&(_, f)| f)
+}
+
+/// Optional progressive highlight overlay for `Verse` on the taskbar pill.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VerseHighlight {
+    pub style: TextStyle,
+    pub glow: Option<Color>,
+    pub underline: Option<Color>,
+    pub span_left: f32,
+    pub span_width: f32,
+    pub rtl: bool,
+}
+
+struct VerseSlot {
+    container: ContainerVisual,
+    _base: Layer,
+    reveal: Option<Reveal>,
+}
+
 /// One line of text that gives way to the next: the old one rises and fades while the new one comes up into its place.
 pub struct Verse {
     pub visual: ContainerVisual,
-    line: Option<Layer>,
+    line: Option<VerseSlot>,
     /// The one on its way out, kept until the next takes its turn.
-    gone: Option<Layer>,
+    gone: Option<VerseSlot>,
 }
 impl Verse {
     pub fn new(gfx: &Gfx, r: Rect) -> Result<Verse> {
@@ -264,34 +374,79 @@ impl Verse {
     }
     /// `on` and `time` are the way it moves and fades; without a spring the text is simply replaced. `rtl`: as `Painter::mirror`.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, gfx: &Rc<Gfx>, scale: f32, text: &str, style: TextStyle, rtl: bool, on: Option<Spring>, time: Duration) -> Result<()> {
+    pub fn show(&mut self, gfx: &Rc<Gfx>, scale: f32, text: &str, style: TextStyle, highlight: Option<&VerseHighlight>, rtl: bool, on: Option<Spring>, time: Duration) -> Result<()> {
         let size = self.visual.Size()?;
         let kids = self.visual.Children()?;
-        let new = gfx.layer()?;
-        new.paint(size.X / scale, size.Y / scale, scale, |p| {
+        let box_w = size.X / scale;
+        let box_h = size.Y / scale;
+        let container = gfx.compositor.CreateContainerVisual()?;
+        container.SetSize(size)?;
+        let ckids = container.Children()?;
+
+        let base = gfx.layer()?;
+        base.paint(box_w, box_h, scale, |p| {
             p.mirror(rtl);
-            p.text(text, p.area(), style)
+            if let Some(hl) = highlight {
+                if hl.underline.is_some() {
+                    let y = (box_h - 2.4).max(0.0);
+                    p.fill(rect(hl.span_left, y, hl.span_width, 2.0), 1.0, style.color.alpha(0.16));
+                }
+            }
+            p.text(text, p.area(), style);
         })?;
+        ckids.InsertAtTop(&base.visual)?;
+
+        let reveal = if let Some(hl) = highlight {
+            let over = gfx.layer()?;
+            over.paint(box_w, box_h, scale, |p| {
+                p.mirror(rtl);
+                if let Some(bar_col) = hl.underline {
+                    let y = (box_h - 2.4).max(0.0);
+                    p.fill(rect(hl.span_left, y, hl.span_width, 2.2), 1.1, bar_col);
+                } else {
+                    if let Some(glow_col) = hl.glow {
+                        let a = p.area();
+                        for (dx, dy) in [(-0.8, 0.0), (0.8, 0.0), (0.0, -0.6), (0.0, 0.6)] {
+                            p.text(text, a.offset(dx, dy), TextStyle { color: glow_col, ..hl.style });
+                        }
+                    }
+                    p.text(text, p.area(), hl.style);
+                }
+            })?;
+            ckids.InsertAtTop(&over.visual)?;
+            Some(Reveal::with_span(over, hl.span_left * scale, hl.span_width * scale, hl.rtl)?)
+        } else {
+            None
+        };
+
         if let Some(old) = self.gone.take() {
-            kids.Remove(&old.visual)?;
+            kids.Remove(&old.container)?;
         }
         let far = (size.Y * 0.7).round();
         let moves = on.filter(|_| self.line.is_some());
         if let Some(old) = self.line.take() {
             if moves.is_some() {
-                go(&old.visual, h!("Offset.Y"), None, -far, moves, Duration::ZERO)?;
-                fade(&old.visual, None, 0.0, time, Duration::ZERO)?;
+                go(&old.container, h!("Offset.Y"), None, -far, moves, Duration::ZERO)?;
+                fade(&old.container, None, 0.0, time, Duration::ZERO)?;
                 self.gone = Some(old);
             } else {
-                kids.Remove(&old.visual)?;
+                kids.Remove(&old.container)?;
             }
         }
-        kids.InsertAtTop(&new.visual)?;
+        kids.InsertAtTop(&container)?;
         if moves.is_some() {
-            go(&new.visual, h!("Offset.Y"), Some(far), 0.0, moves, Duration::ZERO)?;
-            fade(&new.visual, Some(0.0), 1.0, time, Duration::ZERO)?;
+            go(&container, h!("Offset.Y"), Some(far), 0.0, moves, Duration::ZERO)?;
+            fade(&container, Some(0.0), 1.0, time, Duration::ZERO)?;
         }
-        self.line = Some(new);
+        self.line = Some(VerseSlot { container, _base: base, reveal });
+        Ok(())
+    }
+
+    /// Drive the GPU highlight sweep on the active pill lyric line.
+    pub fn sweep(&self, keys: &[(f64, f32)], now: f64, playing: bool) -> Result<()> {
+        if let Some(rev) = self.line.as_ref().and_then(|s| s.reveal.as_ref()) {
+            rev.show_keyframes(keys, now, playing)?;
+        }
         Ok(())
     }
 }

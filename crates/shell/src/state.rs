@@ -97,6 +97,9 @@ pub enum Menu {
     Fonts,
     /// The screens to change the settings for.
     Screens,
+    /// The choices of window / menu glass background (RustyFiles-style).
+    Glass,
+    MenuGlass,
     /// The ways to show the date.
     Date,
     /// The layouts of the keyboard to choose from.
@@ -194,6 +197,11 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    HgFrost,
+    HgTint,
+    HgRefraction,
+    HgSaturation,
+    HgSurface,
     Shadows,
     Corners,
     IconSize,
@@ -998,6 +1006,25 @@ impl State {
         }
         let look = &self.cfg.look;
         self.pal = Palette::new(dark, accent, look.tint);
+        let eff = look.effective_window_glass();
+        match eff {
+            smooth_core::config::Glass::Hyper => {
+                let (_, content_wash) = smooth_compose::hyperglass::glass_washes(dark, look.hg_surface);
+                let scale_factor = if dark { (content_wash / 0.22).clamp(0.0, 2.2) } else { (content_wash / 0.35).clamp(0.0, 1.6) };
+                self.pal.card = self.pal.card.alpha((self.pal.card.a * scale_factor).clamp(0.0, 0.92));
+                self.pal.well = self.pal.well.alpha((self.pal.well.a * scale_factor).clamp(0.0, 0.92));
+                self.pal.raised = self.pal.raised.alpha((self.pal.raised.a * (0.35 + 0.65 * scale_factor.min(1.0))).clamp(0.05, 0.95));
+            }
+            smooth_core::config::Glass::Mica => {
+                let base = if dark { smooth_core::color::rgb(0x1e1e24) } else { smooth_core::color::rgb(0xf4f4f7) };
+                self.pal.tint = (base.alpha(0.78), base.alpha(0.82));
+            }
+            smooth_core::config::Glass::MicaAlt => {
+                let base = if dark { smooth_core::color::rgb(0x15151b) } else { smooth_core::color::rgb(0xf6f6fa) };
+                self.pal.tint = (base.alpha(0.60), base.alpha(0.66));
+            }
+            _ => {}
+        }
         let line = match look.border {
             Border::Normal => return,
             Border::Clear if dark => Color::WHITE.alpha(0.45),
@@ -1684,6 +1711,7 @@ pub mod tests {
             app: app.into(),
             title,
             artist,
+            album: String::new(),
             cover: None,
             playing,
             position: 0.0,

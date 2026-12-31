@@ -1,6 +1,7 @@
 //! The controls. A view is a function that draws itself and says what can be clicked;
 //! anything that has to move is declared here and carried out by the compositor.
 use crate::state::*;
+use smooth_compose::parts::VerseHighlight;
 use smooth_compose::reading::starts_rtl;
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
@@ -226,6 +227,50 @@ impl PartialEq for Drawn {
     }
 }
 
+/// One lyric line rendered in the taskbar pill, with optional GPU-composited progress sweep.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VerseSpec {
+    pub r: Rect,
+    pub text: String,
+    pub style: TextStyle,
+    pub highlight: Option<VerseHighlight>,
+    pub keys: Vec<(f64, f32)>,
+}
+
+/// Active lyric line rendered in the Home / Player lyrics list, with GPU-composited sweep across rows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lyric {
+    pub r: Rect,
+    pub text: String,
+    pub style: TextStyle,
+    pub glow: Option<Color>,
+    pub underline: Option<Color>,
+    pub rows: Vec<Rect>,
+    pub keys: Vec<(f64, f32)>,
+}
+impl Lyric {
+    /// Map the line's `[0..1]` keyframes onto each wrapped row's local `[0..1]` fraction in reading order.
+    pub fn row_keyframes(&self) -> Vec<(Rect, Vec<(f64, f32)>)> {
+        let total_w: f32 = self.rows.iter().map(|r| r.w).sum::<f32>().max(1.0);
+        let mut acc = 0.0f32;
+        self.rows
+            .iter()
+            .map(|&r| {
+                let lo = acc / total_w;
+                acc += r.w;
+                let hi = (acc / total_w).max(lo + 1e-4);
+                let span = hi - lo;
+                let mut rkeys = Vec::with_capacity(self.keys.len() + 2);
+                for &(t, f) in &self.keys {
+                    let local = ((f - lo) / span).clamp(0.0, 1.0);
+                    rkeys.push((t, local));
+                }
+                (r, rkeys)
+            })
+            .collect()
+    }
+}
+
 /// Everything a view declares besides what it paints.
 #[derive(Default, Clone)]
 pub struct Out {
@@ -247,9 +292,11 @@ pub struct Out {
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// A line that changes now and then, as the words of a song do: each gives way to the next.
-    pub verse: Option<(Rect, String, TextStyle)>,
+    pub verse: Option<VerseSpec>,
     /// What belongs in the middle of the scrolled part.
     pub centre: Option<Rect>,
+    /// The timed highlight over the current lyric in the scrolled part.
+    pub lyric: Option<Lyric>,
     /// Text fields: where the text starts, how wide it is, its size.
     pub edits: Vec<(Field, Rect, f32)>,
 }
@@ -264,7 +311,14 @@ impl Out {
         self.pin_cells.iter_mut().chain(&mut self.leaves).chain(&mut self.caret).chain(&mut self.centre).for_each(flip);
         self.body.iter_mut().chain(&mut self.day).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));
-        self.marquee.iter_mut().chain(&mut self.verse).for_each(|t| flip(&mut t.0));
+        self.marquee.iter_mut().for_each(|t| flip(&mut t.0));
+        if let Some(v) = &mut self.verse {
+            flip(&mut v.r);
+        }
+        if let Some(l) = &mut self.lyric {
+            flip(&mut l.r);
+            l.rows.iter_mut().for_each(flip);
+        }
     }
 }
 
