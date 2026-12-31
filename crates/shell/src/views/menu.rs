@@ -270,7 +270,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
                 })
                 .collect()
         }
-        Menu::MenuGlass => {
+        Menu::PopupGlass => {
             let now = st.cfg.look.menu_glass;
             let choices = [
                 (MenuGlass::Same, tr("Same as window")),

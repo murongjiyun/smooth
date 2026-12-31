@@ -524,6 +524,8 @@ pub const STEP: f32 = 6.0;
 
 /// One content of the glass. Another panel is a new page fading in; another list under the
 /// same chrome keeps this page and cross-fades only the list.
+type VerseState = (Rect, String, Option<(Instant, f64, bool)>, Verse);
+
 pub struct Page {
     root: ContainerVisual,
     above: ContainerVisual,
@@ -538,7 +540,7 @@ pub struct Page {
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
-    verse: Option<(Rect, String, Option<(Instant, f64, bool)>, Verse)>,
+    verse: Option<VerseState>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,

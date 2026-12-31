@@ -653,7 +653,7 @@ fn look(l: &mut List) {
 
             let menu_labels = [tr("Same as window"), tr("Mica"), tr("Mica Alt"), tr("Acrylic"), tr("Solid"), tr("HyperGlass (GPU only)")];
             let widest_menu = menu_labels.iter().map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);
-            l.select(tr("Menu background"), tr("Background for context menus and dropdown lists"), menu_glass_label(cfg.look.menu_glass), widest_menu, Menu::MenuGlass);
+            l.select(tr("Menu background"), tr("Background for context menus and dropdown lists"), menu_glass_label(cfg.look.menu_glass), widest_menu, Menu::PopupGlass);
 
             if cfg.look.uses_gpu_glass() {
                 l.section(tr("HyperGlass settings"));

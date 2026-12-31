@@ -99,7 +99,7 @@ pub enum Menu {
     Screens,
     /// The choices of window / menu glass background (RustyFiles-style).
     Glass,
-    MenuGlass,
+    PopupGlass,
     /// The ways to show the date.
     Date,
     /// The layouts of the keyboard to choose from.
