@@ -77,9 +77,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v4
-        pattern: release-*
-        merge-multiple: true
-        path: out
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: out
       - run: cat smooth*.sha256 > SHA256SUMS.txt && sha256sum --check --strict SHA256SUMS.txt
         working-directory: out
       - name: Attest build provenance
