@@ -421,6 +421,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "pill.progress",
             "pill.player",
             "pill.lyrics",
+            "pill.lyrics_effect",
             "home.new_songs",
         ],
         Page::Apps => &[
@@ -644,7 +645,7 @@ fn look(l: &mut List) {
                 ),
             ];
             l.choose(tr("Glass effect"), tr("Choose where glass is applied, or customize each below"), &scope_items);
-            l.note(tr("Screenshots, screen recordings and screen sharing cannot capture HyperGlass. Choose \"Glass off\" when needed."));
+            l.note(tr("Screenshots, screen recordings and screen sharing cannot capture HyperGlass. Choose “Glass off” when needed."));
 
             let win_labels = [tr("Mica"), tr("Mica Alt"), tr("Acrylic"), tr("Solid"), tr("HyperGlass (GPU only)")];
             let widest_win = win_labels.iter().map(|n| l.ui.p.measure(n, 13.0, 600)).fold(0.0, f32::max);

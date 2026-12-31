@@ -423,10 +423,8 @@ fn score_candidate(q: &Query, title: &str, artist: &str, album: &str, duration: 
     if !q.album.is_empty() && !album.is_empty() {
         let qal = norm(&q.album);
         let cal = norm(album);
-        if !qal.is_empty() && !cal.is_empty() {
-            if qal == cal || qal.contains(&cal) || cal.contains(&qal) {
-                score -= 3.0;
-            }
+        if !qal.is_empty() && !cal.is_empty() && (qal == cal || qal.contains(&cal) || cal.contains(&qal)) {
+            score -= 3.0;
         }
     }
 
@@ -444,9 +442,7 @@ pub fn providers(q: &Query) -> [Provider; 4] {
     let app = q.app.to_lowercase();
     if app.contains("qqmusic") {
         [Provider::Qq, Provider::NetEase, Provider::Kugou, Provider::LrcLib]
-    } else if app.contains("cloudmusic") || app.contains("netease") {
-        [Provider::NetEase, Provider::Qq, Provider::Kugou, Provider::LrcLib]
-    } else if has_cjk(&q.title) || has_cjk(&q.artist) {
+    } else if app.contains("cloudmusic") || app.contains("netease") || has_cjk(&q.title) || has_cjk(&q.artist) {
         [Provider::NetEase, Provider::Qq, Provider::Kugou, Provider::LrcLib]
     } else {
         [Provider::LrcLib, Provider::NetEase, Provider::Qq, Provider::Kugou]

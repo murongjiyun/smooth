@@ -386,10 +386,8 @@ fn read_ncm_inflink(playing: bool, since_change: Option<f64>) -> Option<(f64, f6
             return None;
         }
         // Avoid adopting the previous track's final log line right after a track switch.
-        if let Some(elapsed) = since_change {
-            if age > elapsed + 0.15 && pos > 5.0 {
-                return None;
-            }
+        if since_change.is_some_and(|elapsed| age > elapsed + 0.15 && pos > 5.0) {
+            return None;
         }
         let adjusted = if playing { (pos + age.max(0.0)).min(dur) } else { pos.min(dur) };
         return Some((adjusted.max(0.0), dur));

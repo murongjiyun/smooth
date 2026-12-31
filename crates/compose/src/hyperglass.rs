@@ -203,7 +203,7 @@ type D3DCompileFn = unsafe extern "system" fn(*const c_void, usize, *const u8, *
 unsafe fn load_d3dcompile() -> Result<D3DCompileFn> {
     let lib = LoadLibraryW(w!("d3dcompiler_47.dll"))?;
     let proc = GetProcAddress(lib, s!("D3DCompile")).ok_or_else(Error::from_thread)?;
-    Ok(std::mem::transmute::<_, D3DCompileFn>(proc))
+    Ok(std::mem::transmute::<unsafe extern "system" fn() -> isize, D3DCompileFn>(proc))
 }
 
 unsafe fn compile_shader(func: D3DCompileFn, entry: &str, target: &str) -> Result<Vec<u8>> {
@@ -282,12 +282,14 @@ fn sdr_white_level(out: &IDXGIOutput) -> f32 {
             return FALLBACK;
         }
         for p in paths.iter().take(np as usize) {
-            let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
-            name.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
-                size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
-                adapterId: p.sourceInfo.adapterId,
-                id: p.sourceInfo.id,
+            let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: p.sourceInfo.adapterId,
+                    id: p.sourceInfo.id,
+                },
+                ..Default::default()
             };
             if DisplayConfigGetDeviceInfo(&mut name.header) != 0 {
                 continue;
@@ -296,12 +298,14 @@ fn sdr_white_level(out: &IDXGIOutput) -> f32 {
             if !gdi.trim_end_matches('\0').eq_ignore_ascii_case(device) {
                 continue;
             }
-            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL::default();
-            white.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
-                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
-                size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
-                adapterId: p.targetInfo.adapterId,
-                id: p.targetInfo.id,
+            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                    size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                    adapterId: p.targetInfo.adapterId,
+                    id: p.targetInfo.id,
+                },
+                ..Default::default()
             };
             if DisplayConfigGetDeviceInfo(&mut white.header) == 0 && white.SDRWhiteLevel >= 1000 {
                 return white.SDRWhiteLevel as f32 / 1000.0;
@@ -442,7 +446,7 @@ impl HyperGpu {
             if let Some(g) = slot.borrow().as_ref() {
                 return Some(g.clone());
             }
-            let retry = FAILED.with(|f| f.borrow().map_or(true, |t| t.elapsed() > Duration::from_secs(5)));
+            let retry = FAILED.with(|f| f.borrow().is_none_or(|t| t.elapsed() > Duration::from_secs(5)));
             if !retry {
                 return None;
             }
@@ -572,16 +576,11 @@ impl HyperGpu {
             mon.pyramid = Some(Pyramid::new(&self.dev, dw, dh)?);
         }
         let pyr = mon.pyramid.as_ref().unwrap();
-        let mut cb = Cb::default();
-        cb.reg = [0.0, 0.0, dw as f32, dh as f32];
-        cb.pass[0] = mon.rotation.code();
-        if let Some(white) = mon.hdr_white {
-            cb.opt[2] = 1.0;
-            cb.opt[3] = white;
-        } else {
-            cb.opt[2] = 0.0;
-            cb.opt[3] = 1.0;
-        }
+        let (hdr_flag, hdr_white) = match mon.hdr_white {
+            Some(w) => (1.0, w),
+            None => (0.0, 1.0),
+        };
+        let mut cb = Cb { reg: [0.0, 0.0, dw as f32, dh as f32], pass: [mon.rotation.code(), 0.0, 0.0, 0.0], opt: [0.0, 0.0, hdr_flag, hdr_white], ..Default::default() };
         self.run_pass(&self.ps_crop, &pyr.rtv[0], dw, dh, &src_srv, &cb);
 
         let (mut pw, mut ph) = (dw, dh);
@@ -719,10 +718,8 @@ impl HyperGpu {
                 }
             }
 
-            if need_rebuild && !device_lost {
-                if self.rebuild_pyramid(&mut mon).is_err() {
-                    device_lost = true;
-                }
+            if need_rebuild && !device_lost && self.rebuild_pyramid(&mut mon).is_err() {
+                device_lost = true;
             }
         }
 
