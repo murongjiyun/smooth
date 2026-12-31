@@ -5,7 +5,7 @@
 >
 > 本仓库是 [`fursonek/smooth`](https://github.com/fursonek/smooth)（`v0.7.1`）的**非官方社区修改分支**，并非 `fursonek` 官方发布版本。
 > - 本修改版严格延续原项目的 **GNU GPL-3.0-only** 协议，完整公开全部修改源码并保留原始 `LICENSE` 与原作者版权声明。
-> - HyperGlass 液态玻璃着色器与光学模型移植自 [`gelenmedya/rustyfiles`](https://github.com/gelenmedya/rustyfiles)（MIT License）及 [`tomacco/amazing-glass`](https://github.com/tomacco/amazing-glass)（MIT License, © 2026 Ivan Tomac）。
+> - HyperGlass 液态玻璃着色器与光学模型移植自 [`gelenmedya/rustyfiles`](https://github.com/gelenmedya/rustyfiles)（MIT License, Copyright © 2026 Özer Güzel）及 [`tomacco/amazing-glass`](https://github.com/tomacco/amazing-glass)（MIT License, © 2026 Ivan Tomac），完整许可原文见 [`THIRD_PARTY_LICENSES.md`](THIRD_PARTY_LICENSES.md)。
 > - **音乐平台接口合规说明**：QQ 音乐、网易云音乐、酷狗公开搜索与歌词接口**仅用于实时匹配并在本地界面显示同步歌词**，不缓存、不二次分发歌词资源，不绕过任何付费音频或 DRM 保护；当上述接口不可用时会自动降级回落至 `LRCLIB`。
 
 ---
