@@ -4,7 +4,7 @@
 //! compositor, and everything else is an expression of them, so no part can lag behind another.
 use crate::effect::Effect;
 use crate::gfx::Gfx;
-use crate::hyperglass::{glass_washes, HyperGpu, HyperLens, HyperParams};
+use crate::hyperglass::{surface_wash, HyperGpu, HyperLens, HyperParams, HyperSurface};
 use smooth_motion::{Animated, Spring};
 use smooth_shapes::color::{Color, Palette};
 use smooth_shapes::{rect, Rect};
@@ -44,6 +44,7 @@ pub struct HyperConfig {
     pub params: HyperParams,
     pub scale: f32,
     pub dark: bool,
+    pub surface: HyperSurface,
 }
 
 pub struct GlassStyle {
@@ -275,17 +276,16 @@ impl Glass {
                     let _ = self.rim.SetIsVisible(false);
                     if cache.cfg.params.acrylic >= 0.5 {
                         let _ = self.tint.SetIsVisible(false);
-                    } else {
-                        let (win_wash, _) = glass_washes(cache.cfg.dark, cache.cfg.params.surface);
-                        if win_wash <= 0.002 {
-                            let _ = self.tint.SetIsVisible(false);
-                        } else {
-                            let wash_col = if cache.cfg.dark { smooth_shapes::color::rgb(0x18181c).alpha(win_wash) } else { Color::WHITE.alpha(win_wash) };
-                            if let Ok(b) = self.gfx.compositor.CreateColorBrushWithColor(ui_color(wash_col)) {
-                                let _ = self.tint.SetBrush(&b);
-                            }
+                    } else if let Some(wash) = surface_wash(cache.cfg.dark, cache.cfg.surface, cache.cfg.params.surface) {
+                        let wash_col = Color { r: wash.rgb[0], g: wash.rgb[1], b: wash.rgb[2], a: wash.alpha };
+                        if let Ok(b) = self.gfx.compositor.CreateColorBrushWithColor(ui_color(wash_col)) {
+                            let _ = self.tint.SetBrush(&b);
                             let _ = self.tint.SetIsVisible(true);
+                        } else {
+                            let _ = self.tint.SetIsVisible(false);
                         }
+                    } else {
+                        let _ = self.tint.SetIsVisible(false);
                     }
                     cache.last_key = Some(key);
                 }

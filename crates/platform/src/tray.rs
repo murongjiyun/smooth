@@ -34,7 +34,15 @@ pub struct Icon {
 
 impl Icon {
     pub fn available(&self) -> bool {
-        !self.hidden && !self.of_windows() && self.image.is_some()
+        // NIS_HIDDEN is Explorer's overflow choice, not "this program has no tray icon".
+        // Smooth replaces that overflow UI, so an icon hidden there must remain available
+        // to the background/pin list. Smooth's own per-icon hiding lives in `bar.tray_hidden`.
+        !self.of_windows() && self.image.is_some()
+    }
+
+    /// Whether Explorer originally kept this icon in its overflow panel.
+    pub fn was_hidden_by_windows(&self) -> bool {
+        self.hidden
     }
 
     /// Volume, network, battery and notifications, which Windows itself puts there.

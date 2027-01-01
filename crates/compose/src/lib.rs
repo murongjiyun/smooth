@@ -12,6 +12,6 @@ pub mod thumbs;
 
 pub use gfx::{Gfx, Layer};
 pub use glass::{Backdrop, Glass, GlassStyle, HyperConfig, Shape};
-pub use hyperglass::{HyperGpu, HyperParams};
+pub use hyperglass::{HyperGpu, HyperParams, HyperSurface};
 pub use painter::{Align, Bitmap, Painter, TextStyle};
 pub use thumbs::Thumbs;

@@ -1008,13 +1008,9 @@ impl State {
         self.pal = Palette::new(dark, accent, look.tint);
         let eff = look.effective_window_glass();
         match eff {
-            smooth_core::config::Glass::Hyper => {
-                let (_, content_wash) = smooth_compose::hyperglass::glass_washes(dark, look.hg_surface);
-                let scale_factor = if dark { (content_wash / 0.22).clamp(0.0, 2.2) } else { (content_wash / 0.35).clamp(0.0, 1.6) };
-                self.pal.card = self.pal.card.alpha((self.pal.card.a * scale_factor).clamp(0.0, 0.92));
-                self.pal.well = self.pal.well.alpha((self.pal.well.a * scale_factor).clamp(0.0, 0.92));
-                self.pal.raised = self.pal.raised.alpha((self.pal.raised.a * (0.35 + 0.65 * scale_factor.min(1.0))).clamp(0.05, 0.95));
-            }
+            // HyperGlass puts the RustyFiles theme veils over its raw optical output in `Glass`;
+            // the surface slider must not also change unrelated card/control alpha here.
+            smooth_core::config::Glass::Hyper => {}
             smooth_core::config::Glass::Mica => {
                 let base = if dark { smooth_core::color::rgb(0x1e1e24) } else { smooth_core::color::rgb(0xf4f4f7) };
                 self.pal.tint = (base.alpha(0.78), base.alpha(0.82));
@@ -1275,7 +1271,9 @@ impl State {
     pub fn tray_icons(&self) -> Vec<usize> {
         let bar = &self.cfg.bar;
         let mut all: Vec<usize> = (0..self.tray.len()).filter(|i| self.tray[*i].available() && !bar.tray_hidden.contains(&self.tray[*i].pin_key)).collect();
-        all.sort_by_key(|i| bar.tray_order.iter().position(|k| *k == self.tray[*i].pin_key).unwrap_or(usize::MAX));
+        // Icons explicitly ordered by the user keep that order. The rest keep Explorer's order,
+        // with icons it had already put in the overflow panel after those it showed directly.
+        all.sort_by_key(|i| (bar.tray_order.iter().position(|k| *k == self.tray[*i].pin_key).unwrap_or(usize::MAX), self.tray[*i].was_hidden_by_windows()));
         if let Some(TrayDrag { key, to: TrayDrop::Among(there), .. }) = &self.tray_drag {
             let at = |k: &String| all.iter().position(|i| self.tray[*i].pin_key == *k);
             if let (Some(from), Some(to)) = (at(key), at(there)) {
@@ -1531,6 +1529,24 @@ pub mod tests {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         st.apps = apps;
         st
+    }
+    #[test]
+    fn hyperglass_surface_only_changes_the_glass_not_unrelated_ui_cards() {
+        let mut st = with(vec![]);
+        st.cfg.look.glass_scope = smooth_core::config::GlassScope::Custom;
+        st.cfg.look.glass = smooth_core::config::Glass::Hyper;
+        for dark in [false, true] {
+            let mut expected = None;
+            for surface in [0.0, 25.0, 50.0, 75.0, 100.0] {
+                st.cfg.look.hg_surface = surface;
+                st.colour(dark, st.accent);
+                let got = (st.pal.card, st.pal.well, st.pal.raised);
+                match expected {
+                    Some(want) => assert_eq!(got, want, "dark {dark}, surface {surface}"),
+                    None => expected = Some(got),
+                }
+            }
+        }
     }
     #[test]
     fn movement_and_saving_follow_windows_unless_told_otherwise() {

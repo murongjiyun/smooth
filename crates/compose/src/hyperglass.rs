@@ -45,6 +45,35 @@ pub struct HyperParams {
     pub acrylic: f32,
 }
 
+/// The kind of surface HyperGlass is drawing behind.
+///
+/// RustyFiles does not put one universal veil over every piece of glass: dock islands use the raw
+/// optical result, application surfaces have theme washes, and popup glass has a fixed veil. Keep
+/// that distinction explicit so the optical shader and the application surface stay independent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HyperSurface {
+    /// An independent piece of the bar/dock: no application wash follows the shader.
+    Bar,
+    /// A large application surface. RustyFiles puts its window wash and, inside it, its content
+    /// wash over HyperGlass.
+    #[default]
+    Window,
+    /// Menus, popovers and similar glass. RustyFiles uses its popup glass tokens here.
+    Menu,
+}
+
+/// One solid veil drawn over the raw HyperGlass result by DirectComposition.
+///
+/// When RustyFiles has two consecutive solid washes, they are folded into this single
+/// source-over veil. Alpha blending is associative, so this is mathematically equivalent to the
+/// two-layer result in the compositor's blending space while requiring only the existing tint
+/// visual in Smooth.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct GlassWash {
+    pub rgb: [f32; 3],
+    pub alpha: f32,
+}
+
 impl Default for HyperParams {
     fn default() -> Self {
         Self::RUSTY_DEFAULT
@@ -80,6 +109,29 @@ pub fn glass_washes(dark: bool, surface: f32) -> (f32, f32) {
     } else {
         let t = (v - 50.0) / 50.0;
         (lerp(w50, w100, t), lerp(c50, c100, t))
+    }
+}
+
+/// The veil RustyFiles effectively places over raw HyperGlass for `surface`.
+///
+/// The dark and light window/content colours and both alpha curves come from RustyFiles'
+/// `Palette::{dark, light}` and `glass_washes`. Popup glass has its own fixed tokens
+/// (`popup::GLASS_DARK` / `popup::GLASS_LIGHT`) and deliberately does not follow the surface
+/// slider. Bar islands have no veil at all.
+pub(crate) fn surface_wash(dark: bool, surface: HyperSurface, coverage: f32) -> Option<GlassWash> {
+    match surface {
+        HyperSurface::Bar => None,
+        HyperSurface::Menu => Some(if dark { GlassWash { rgb: [0.0; 3], alpha: 0.28 } } else { GlassWash { rgb: [1.0; 3], alpha: 0.45 } }),
+        HyperSurface::Window => {
+            let (window_alpha, content_alpha) = glass_washes(dark, coverage);
+            if window_alpha <= 0.0 && content_alpha <= 0.0 {
+                return None;
+            }
+            let (window_rgb, content_rgb) = if dark { (32.0 / 255.0, 20.0 / 255.0) } else { (243.0 / 255.0, 1.0) };
+            let alpha = window_alpha + content_alpha * (1.0 - window_alpha);
+            let rgb = (window_alpha * (1.0 - content_alpha) * window_rgb + content_alpha * content_rgb) / alpha;
+            Some(GlassWash { rgb: [rgb; 3], alpha })
+        }
     }
 }
 
@@ -842,6 +894,88 @@ impl HyperLens {
                 return Err(Error::from_hresult(hr));
             }
             Ok(true)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(got: f32, want: f32) {
+        assert!((got - want).abs() < 1e-6, "got {got}, want {want}");
+    }
+
+    #[test]
+    fn rusty_surface_curves_keep_their_documented_endpoints() {
+        for (dark, half, full) in [(true, (0.18, 0.22), (0.40, 0.45)), (false, (0.20, 0.35), (0.30, 0.50))] {
+            assert_eq!(glass_washes(dark, 0.0), (0.0, 0.0));
+            let at_half = glass_washes(dark, 50.0);
+            let at_full = glass_washes(dark, 100.0);
+            for (got, want) in [at_half.0, at_half.1, at_full.0, at_full.1].into_iter().zip([half.0, half.1, full.0, full.1]) {
+                close(got, want);
+            }
+            assert_eq!(glass_washes(dark, 100.0), glass_washes(dark, 1000.0));
+            assert_eq!(glass_washes(dark, f32::NAN), glass_washes(dark, 50.0));
+        }
+    }
+
+    #[test]
+    fn bar_islands_stay_raw_hyperglass_at_every_coverage() {
+        for dark in [false, true] {
+            for coverage in [0.0, 50.0, 100.0] {
+                assert_eq!(surface_wash(dark, HyperSurface::Bar, coverage), None);
+            }
+        }
+    }
+
+    #[test]
+    fn popup_glass_uses_rustyfiles_fixed_glass_tokens() {
+        let dark = surface_wash(true, HyperSurface::Menu, 0.0).unwrap();
+        assert_eq!(dark.rgb, [0.0; 3]);
+        close(dark.alpha, 0.28);
+        assert_eq!(surface_wash(true, HyperSurface::Menu, 100.0), Some(dark));
+
+        let light = surface_wash(false, HyperSurface::Menu, 0.0).unwrap();
+        assert_eq!(light.rgb, [1.0; 3]);
+        close(light.alpha, 0.45);
+        assert_eq!(surface_wash(false, HyperSurface::Menu, 100.0), Some(light));
+    }
+
+    #[test]
+    fn window_glass_folds_rustyfiles_window_and_content_washes_without_changing_them() {
+        // Dark, Surface 50: #202020 @ 0.18 followed by #141414 @ 0.22.
+        let (aw, ac) = (0.18_f32, 0.22_f32);
+        let alpha = aw + ac * (1.0 - aw);
+        let rgb = (aw * (1.0 - ac) * (32.0 / 255.0) + ac * (20.0 / 255.0)) / alpha;
+        let dark = surface_wash(true, HyperSurface::Window, 50.0).unwrap();
+        close(dark.alpha, alpha);
+        for channel in dark.rgb {
+            close(channel, rgb);
+        }
+
+        // Light, Surface 50: #F3F3F3 @ 0.20 followed by white @ 0.35.
+        let (aw, ac) = (0.20_f32, 0.35_f32);
+        let alpha = aw + ac * (1.0 - aw);
+        let rgb = (aw * (1.0 - ac) * (243.0 / 255.0) + ac) / alpha;
+        let light = surface_wash(false, HyperSurface::Window, 50.0).unwrap();
+        close(light.alpha, alpha);
+        for channel in light.rgb {
+            close(channel, rgb);
+        }
+    }
+
+    #[test]
+    fn zero_window_coverage_leaves_the_raw_shader_and_high_coverage_grows_monotonically() {
+        for dark in [false, true] {
+            assert_eq!(surface_wash(dark, HyperSurface::Window, 0.0), None);
+            let mut previous = 0.0;
+            for coverage in (10..=100).step_by(10) {
+                let alpha = surface_wash(dark, HyperSurface::Window, coverage as f32).unwrap().alpha;
+                assert!(alpha >= previous, "{dark} {coverage}: {alpha} < {previous}");
+                previous = alpha;
+            }
+            assert!(previous > 0.35);
         }
     }
 }

@@ -361,8 +361,15 @@ mod tests {
         st.tray.push(icon);
         let shown = islands(&st, &sh, &mut ctx, None);
         assert!(shown.iter().any(|(i, r)| *i == Island::Tray && r.w > 0.0));
+        // Explorer's overflow state is not a Smooth hide: the icon remains available in the
+        // background/pin UI and may be pinned to the bar.
         st.tray[0].hidden = true;
+        assert_eq!(st.tray_icons(), [0], "Explorer-hidden icons remain in the background list");
+        assert_eq!(islands(&st, &sh, &mut ctx, None), shown);
+        st.cfg.bar.toggle_tray_hidden("app:chat:1");
         assert_eq!(islands(&st, &sh, &mut ctx, None), original);
+        st.cfg.bar.toggle_tray_hidden("app:chat:1");
+        st.cfg.bar.toggle_tray_pin("app:chat:1");
         st.tray[0].hidden = false;
         assert_eq!(islands(&st, &sh, &mut ctx, None), shown);
         // A program can give the same number to all of its icons, one window each: one pin shows them all.

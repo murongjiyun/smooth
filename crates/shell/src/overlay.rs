@@ -9,7 +9,7 @@ use crate::win;
 use smooth_compose::painter::Shared;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
-use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, HyperConfig, HyperGpu, HyperParams, Layer, Shape, Thumbs};
+use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, HyperConfig, HyperGpu, HyperParams, HyperSurface, Layer, Shape, Thumbs};
 use smooth_core::color::Color;
 use smooth_core::config::{Backing, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
 use smooth_core::layout::Seat;
@@ -424,7 +424,7 @@ impl Overlay {
         (x, y, RECT { left, top, right, bottom })
     }
 
-    fn style_for(&self, st: &State, solid: bool, kind: smooth_core::config::Glass, wall_brush: Option<&CompositionBrush>) -> Result<GlassStyle> {
+    fn style_for(&self, st: &State, solid: bool, kind: smooth_core::config::Glass, wall_brush: Option<&CompositionBrush>, surface: HyperSurface) -> Result<GlassStyle> {
         use smooth_core::config::Glass as G;
         let flat = st.cfg.look.hg_flat_maximized && self.maximized;
         let (backdrop, hyper) = if solid || kind == G::Solid {
@@ -444,6 +444,7 @@ impl Overlay {
                         },
                         scale: self.scale,
                         dark: st.pal.dark,
+                        surface,
                     };
                     (Backdrop::Live, Some(h))
                 }
@@ -453,6 +454,7 @@ impl Overlay {
                         params: HyperParams { frost: 100.0, refraction: 0.0, saturation: st.cfg.look.hg_saturation, tint: st.cfg.look.hg_tint, surface: st.cfg.look.hg_surface, acrylic: 1.0 },
                         scale: self.scale,
                         dark: st.pal.dark,
+                        surface,
                     };
                     (Backdrop::Live, Some(h))
                 }
@@ -495,9 +497,9 @@ impl Overlay {
         let win_kind = st.cfg.look.effective_window_glass();
         let bar_kind = st.cfg.look.effective_bar_glass();
         let menu_kind = st.cfg.look.effective_menu_glass();
-        self.style = self.style_for(st, solid, win_kind, wall_brush.as_ref())?;
-        self.bar_style = self.style_for(st, solid, bar_kind, wall_brush.as_ref())?;
-        self.menu_style = self.style_for(st, solid, menu_kind, wall_brush.as_ref())?;
+        self.style = self.style_for(st, solid, win_kind, wall_brush.as_ref(), HyperSurface::Window)?;
+        self.bar_style = self.style_for(st, solid, bar_kind, wall_brush.as_ref(), HyperSurface::Bar)?;
+        self.menu_style = self.style_for(st, solid, menu_kind, wall_brush.as_ref(), HyperSurface::Menu)?;
         self.feel(st)?;
         let mut done = Ok(());
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
