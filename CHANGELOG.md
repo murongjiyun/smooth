@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.1-mod.2
+
+### Fixed
+
+- Matched RustyFiles' post-HyperGlass compositing by surface: Dock/Bar islands stay raw, menus use the fixed popup glass veils, and large surfaces fold RustyFiles' window and content washes instead of applying the old blue-gray wash to every piece of glass. The Surface coverage slider no longer changes unrelated card/control alpha.
+- Restored background/tray apps that Windows had placed in its hidden overflow panel. They now appear under **In the background** in quick settings and can be pinned to the Smooth bar or hidden through Smooth's own tray settings.
+
 ## 0.7.1-mod.1
 
 > Unofficial community modification based on `fursonek/smooth` v0.7.1 (GNU GPL v3). See [MOD_GUIDE.md](MOD_GUIDE.md) for full details and NetEase Cloud Music setup instructions.
@@ -18,8 +25,6 @@ those who use Smooth: what they will notice, in plain words.
 
 - Unlocked the glass tint floor in `color.rs` (`0.00–0.95`) and removed the forced light-mode opacity thickener for clearer glass in light theme.
 - Tightened SMTC timeline sync tolerance (`1.5s → 0.35s`) and subtracted `StartTime` offset for accurate lyric alignment.
-- Matched RustyFiles' post-HyperGlass compositing by surface: Dock/Bar islands stay raw, menus use the fixed popup glass veils, and large surfaces fold RustyFiles' window and content washes instead of applying the old blue-gray wash to every piece of glass. The Surface coverage slider no longer changes unrelated card/control alpha.
-- Restored background/tray apps that Windows had placed in its hidden overflow panel. They now appear under **In the background** in quick settings and can be pinned to the Smooth bar or hidden through Smooth's own tray settings.
 
 ## 0.7.1
 
